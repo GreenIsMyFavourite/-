@@ -40,6 +40,17 @@ function canFallbackToDirect(err) {
   return DIRECT_FALLBACK_RE.test(text);
 }
 
+// 记住「该站点经代理无法下载、直连才成功」的结论，同一代理设置下后续任务直接走直连
+function taskHostKey(task) {
+  try {
+    const raw = String((task && task.url) || '').trim();
+    if (!raw) return '';
+    return new URL(raw).hostname.toLowerCase().replace(/^www\./, '');
+  } catch (_) {
+    return '';
+  }
+}
+
 // 嗅探到的 Cookie 原样作为请求头使用；去掉换行避免头注入
 function cleanCookie(value) {
   return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -110,6 +121,7 @@ class DownloadManager extends EventEmitter {
     this.limiter = new RateLimiter(this.settings.speedLimitKBps * 1024);
     this.running = 0;
     this._batching = 0;
+    this._directHosts = new Map();
     this.pruneTasks();
   }
 
@@ -202,7 +214,9 @@ class DownloadManager extends EventEmitter {
   }
 
   updateSettings(settings) {
+    const prevProxy = String(this.settings.proxyUrl || '').trim();
     const saved = this.store.saveSettings(settings);
+    if (String(this.settings.proxyUrl || '').trim() !== prevProxy) this._directHosts.clear();
     this.limiter.setRate(this.settings.speedLimitKBps * 1024);
     this.emit('change', this.list());
     this.schedule();
@@ -598,6 +612,10 @@ class DownloadManager extends EventEmitter {
     const Downloader = DOWNLOADERS[task.type];
     const maxAttempts = Math.max(1, Number(this.settings.retryCount) + 1);
     let lastError = null;
+    const proxyUrl = String(this.settings.proxyUrl || '').trim();
+    const hostKey = task.type === 'ytdlp' ? taskHostKey(task) : '';
+    // 同一站点此前已经确认「代理走不通、直连可用」，本次直接直连，不再先失败一次
+    if (proxyUrl && hostKey && this._directHosts.get(hostKey) === proxyUrl) task._noProxy = true;
 
     try {
       let attempt = 0;
@@ -629,6 +647,21 @@ class DownloadManager extends EventEmitter {
             await sleep(300);
             continue;
           }
+          // 走代理时若视频 CDN 连接被中断（如哔哩哔哩的 PCDN 节点），自动改为直连并重新计次。
+          // 这是自动切换，不把中间失败写成界面上的错误（仅记日志），避免用户看到「第 1/4 次失败」后其实又成功。
+          if (proxyUrl && !task._noProxy && canFallbackToDirect(err)) {
+            task._noProxy = true;
+            if (hostKey) this._directHosts.set(hostKey, proxyUrl);
+            task.error = '';
+            task.errorRaw = '';
+            task.attempt = 0;
+            lastError = null;
+            attempt -= 1;
+            this.emitEvent('status', task);
+            this.emit('log', `任务 ${task.id} 经代理下载失败（${err.message}），自动改为直连重试：${task.filename || task.title || ''}`);
+            await sleep(300);
+            continue;
+          }
           lastError = err;
           const skippedCookieNeedsLogin = task._noCookie && isLoginRequired(`${err.raw || ''}\n${err.message || ''}`);
           task.error = clampErrorRaw(skippedCookieNeedsLogin
@@ -642,17 +675,6 @@ class DownloadManager extends EventEmitter {
           task.eta = 0;
           this.emitEvent('status', task);
           if (err.retryable === false) break;
-          // 走代理时若视频 CDN 连接被中断（如哔哩哔哩的 PCDN 节点），自动改为直连并重新计次
-          if (this.settings.proxyUrl && !task._noProxy && canFallbackToDirect(err)) {
-            task._noProxy = true;
-            task.error = '';
-            task.errorRaw = '';
-            task.attempt = 0;
-            attempt -= 1;
-            this.emit('log', `任务 ${task.id} 经代理下载失败（${err.message}），自动改为直连重试：${task.filename || task.title || ''}`);
-            await sleep(300);
-            continue;
-          }
           if (attempt < maxAttempts) await sleep(700 * attempt);
         }
       }

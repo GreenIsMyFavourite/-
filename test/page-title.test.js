@@ -41,14 +41,21 @@ assert.ok(!isUsableTitle('加载中...', ''));
 assert.ok(!isUsableTitle('   ', ''));
 assert.ok(isUsableTitle('纪录片：地球脉动', 'www.bilibili.com'));
 
-// 4. 候选优先级：JSON-LD → meta → DOM → document.title
+// 4. 候选优先级：JSON-LD → meta → 主内容区 DOM（domMain）→ 兜底 DOM → document.title
 const host = 'www.bilibili.com';
 assert.strictEqual(pickPageTitle({
-  jsonld: ['JSON 标题'], meta: ['OG 标题'], dom: ['H1 标题'], doc: '文档标题_哔哩哔哩_bilibili',
+  jsonld: ['JSON 标题'], meta: ['OG 标题'], domMain: ['主内容标题'], dom: ['侧栏标题'], doc: '文档标题_哔哩哔哩_bilibili',
 }, { host }), 'JSON 标题');
 assert.strictEqual(pickPageTitle({
-  jsonld: [], meta: ['OG 标题 - 哔哩哔哩'], dom: ['H1 标题'], doc: '文档标题',
+  jsonld: [], meta: ['OG 标题 - 哔哩哔哩'], domMain: ['主内容标题'], dom: ['侧栏标题'], doc: '文档标题',
 }, { host }), 'OG 标题');
+// 91porn 等页面：主标题在视频详情区，侧栏 .video-title 是同站其他视频（链接 viewkey 不同），必须优先主内容区
+assert.strictEqual(pickPageTitle({
+  jsonld: [], meta: [], domMain: ['真实主视频标题'], dom: ['侧栏推荐视频标题'], doc: '91porn',
+}, { host: 'www.91porn.com' }), '真实主视频标题');
+assert.strictEqual(pickPageTitle({
+  jsonld: [], meta: [], domMain: [], dom: ['真实主视频标题'], doc: '91porn',
+}, { host: 'www.91porn.com' }), '真实主视频标题');
 assert.strictEqual(pickPageTitle({
   jsonld: [], meta: [], dom: ['真实主视频标题'], doc: '91porn',
 }, { host: 'www.91porn.com' }), '真实主视频标题');
@@ -67,6 +74,9 @@ assert.ok(/^\(function \(\) \{[\s\S]*\}\)\(\)$/.test(PAGE_TITLE_EXTRACT_SCRIPT))
 assert.ok(PAGE_TITLE_EXTRACT_SCRIPT.includes('og:title'));
 assert.ok(PAGE_TITLE_EXTRACT_SCRIPT.includes('application/ld+json'));
 assert.ok(PAGE_TITLE_EXTRACT_SCRIPT.includes('video-title'));
+assert.ok(PAGE_TITLE_EXTRACT_SCRIPT.includes('videodetails'), '应识别视频详情区标题（如 91porn 的 #videodetails h4）');
+assert.ok(PAGE_TITLE_EXTRACT_SCRIPT.includes('domMain'), '应单独返回主内容区标题候选');
+assert.ok(PAGE_TITLE_EXTRACT_SCRIPT.includes('isRail'), '应过滤侧栏 / 推荐 / 指向其他视频的候选');
 assert.strictEqual(typeof decodeEntities('&lt;b&gt;'), 'string');
 
 console.log('PAGE TITLE TEST PASSED');

@@ -39,8 +39,10 @@ function run(command, args, { timeout = 8000 } = {}) {
       finish({ ok: false, stdout, stderr, message: '检测超时' });
     }, timeout);
     child.on('error', (err) => finish({ ok: false, stdout, stderr, message: err.message }));
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
-    child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
     child.on('close', (code) => finish({
       ok: code === 0,
       code,

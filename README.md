@@ -113,7 +113,7 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
 
 ## 网络与 Cookie
 
-- **代理**：`http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。原生下载走 undici 全局 Dispatcher，yt-dlp 追加 `--proxy`。留空不使用代理，保存后对新任务生效。yt-dlp 任务经代理下载时若与视频 CDN 的连接被中断（如哔哩哔哩 PCDN 节点返回 SSL/TLS EOF），会自动改为直连并重新计次重试一次。
+- **代理**：`http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。原生下载走 undici 全局 Dispatcher，yt-dlp 追加 `--proxy`。留空不使用代理，保存后对新任务生效。yt-dlp 任务经代理下载时若与视频 CDN 的连接被中断（如哔哩哔哩 PCDN 节点返回 SSL/TLS EOF），会自动改为直连并重新计次重试：切换过程只在日志记录「自动改为直连重试」，不会在任务卡片上显示「第 N/M 次失败」，并会记住该站点在当前代理设置下优先直连，后续同站任务直接直连；修改代理设置后记忆清空。
 - **Cookie**：
   - 不使用（默认）
   - Cookie 文件：Netscape 格式 `cookies.txt`，传给 `--cookies`
@@ -174,7 +174,7 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
   - 直接由媒体元素播放、响应头为 `audio/*` 的音频流；
   - `.ts`、`.m4s`、`aac` 等分片不会单独列出，避免列表刷屏（HLS / DASH 下载时会自动拉取全部分片）。
 - 每条记录会保存捕获时的来源页面、Referer、User-Agent 以及该 URL 对应的 Cookie（下载时再从会话里取一次最新值），加入下载队列时一并传给内置下载器：HTTP / HLS / DASH 下载器作为请求头发送，yt-dlp 任务通过 `--add-headers` 传递 Cookie。
-- 主窗口的嗅探列表上方会显示当前页面的主视频标题；所有嗅探下载统一以该标题命名文件（不再使用 URL 文件名或 `(HLS)` / `(DASH)` 后缀），同一页面下载多个视频时依次追加 ` (2)`、` (3)`… 后缀；目标目录已有同名文件或任务时同样自动跳号，避免覆盖。主标题按 JSON-LD（`VideoObject` 等）→ `og:title` / `twitter:title` 等元信息 → 播放器主标题 DOM（`.video-title`、`h1` 等）→ 清洗后的 `document.title` 的顺序提取，自动剥离“_哔哩哔哩_bilibili”“- YouTube”等站点后缀，并过滤纯站点名（如“抖音”“91porn”）、站点口号与“加载中”等占位词；页面异步渲染标题时会在加载完成后补抓。
+- 主窗口的嗅探列表上方会显示当前页面的主视频标题；所有嗅探下载统一以该标题命名文件（不再使用 URL 文件名或 `(HLS)` / `(DASH)` 后缀），同一页面下载多个视频时依次追加 ` (2)`、` (3)`… 后缀；目标目录已有同名文件或任务时同样自动跳号，避免覆盖。主标题按 JSON-LD（`VideoObject` 等）→ `og:title` / `twitter:title` 等元信息 → 主内容区 DOM（视频详情区标题如 `#videodetails` 内的标题标签、`h1`、播放器标题类名）→ 兜底 DOM → 清洗后的 `document.title` 的顺序提取；侧栏 / 推荐 / 评论区域以及指向其他视频（链接中的 `viewkey` / `v` 等标识与当前页不同）的候选会被排除，避免把相关推荐当成当前视频标题。自动剥离“_哔哩哔哩_bilibili”“- YouTube”等站点后缀，并过滤纯站点名（如“抖音”“91porn”）、站点口号与“加载中”等占位词；页面异步渲染标题时会在加载完成后补抓。
 - 嗅探窗口支持后退 / 前进 / 刷新（也可用 `Alt+←` / `Alt+→` / `F5`，`Ctrl+L` 聚焦地址栏）；页面内的弹窗链接会在同一窗口打开。工具栏右侧实时显示已捕获条数，点击即可回到主窗口的「网页嗅探」页面。
 - 嗅探列表只保存在内存中，重启应用后清空；下载完成的任务照常进入「下载历史」，历史记录中保留了当时嗅探带入的 Cookie，可直接「重新下载」。
 
@@ -214,7 +214,7 @@ Partitions/sniffer/  网页嗅探窗口的独立会话数据（Cookie、缓存�
 ## 测试与打包
 
 ```bash
-npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + Cookie 回退测试 + 句柄读取单元测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
+npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + Cookie 回退测试 + 句柄读取单元测试 + yt-dlp 健壮性测试（中文 UTF-8 / 代理回退直连）+ 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
 node test/smoke-test.js
 npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（256px 为 PNG 帧，更小尺寸为 BMP 帧，确保 exe 与窗口图标被 Windows 正确识别；纯 Node 实现，无额外依赖）
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe
@@ -255,6 +255,7 @@ test/smoke-test.js             本地冒烟测试
 test/page-title.test.js        页面主标题提取单元测试
 test/cookie-fallback.test.js   浏览器 Cookie 被占用时的识别、跳过 Cookie 参数与关闭浏览器辅助测试
 test/locked-cookie.test.js     句柄复制读取被占用 Cookie 数据库的路径与布局单元测试
+test/ytdlp-robustness.test.js  yt-dlp 中文标题 UTF-8 与代理失败自动直连（不报中间错误、同站点记忆直连）测试
 bin/yt-dlp.exe                 内置 yt-dlp（独立版）
 bin/deno.exe                   内置 Deno
 bin/ffmpeg.exe / ffprobe.exe   内置 FFmpeg / FFprobe

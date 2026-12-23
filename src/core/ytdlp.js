@@ -168,8 +168,10 @@ function runCapture(exe, args, { timeoutMs = 90000, signal } = {}) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString();
+      stdout += chunk;
       if (stdout.length > 48 * 1024 * 1024) {
         aborted = true;
         killTree(child);
@@ -177,7 +179,7 @@ function runCapture(exe, args, { timeoutMs = 90000, signal } = {}) {
       }
     });
     child.stderr.on('data', (chunk) => {
-      stderr = (stderr + chunk.toString()).slice(-12000);
+      stderr = (stderr + chunk).slice(-12000);
     });
     child.on('error', (err) => end({ ok: false, aborted: false, stdout, stderr, message: err.message }));
     child.on('close', (code) => end({
@@ -503,6 +505,8 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
     const list = [
       '--ignore-config',
       '--color', 'never',
+      // 统一以 UTF-8 输出，避免 Windows 中文环境下 JSON/错误信息按 GBK 输出导致乱码
+      '--encoding', 'utf-8',
       '--flat-playlist',
       '--skip-download',
       '--dump-single-json',

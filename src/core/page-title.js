@@ -13,7 +13,7 @@ const PAGE_TITLE_EXTRACT_SCRIPT = `(function () {
       .replace(/\\s+/g, ' ')
       .trim();
   };
-  var out = { meta: [], jsonld: [], dom: [], doc: clean(document.title || '') };
+  var out = { meta: [], jsonld: [], domMain: [], dom: [], doc: clean(document.title || '') };
   var add = function (arr, value) {
     var text = clean(value);
     if (text && text.length >= 2 && text.length <= 200 && arr.length < 8) arr.push(text);
@@ -56,14 +56,42 @@ const PAGE_TITLE_EXTRACT_SCRIPT = `(function () {
     }
   } catch (e) { /* ignore */ }
 
+  // 当前页面的标识参数（如 91porn 的 viewkey、YouTube 的 v）：指向其他视频的链接多半是相关推荐
+  var pageIds = {};
   try {
-    var selectors = [
-      '[class*="video-title" i]', '[class*="videoTitle" i]', '[class*="video_title" i]',
-      '[id*="video-title" i]', '[id*="videoTitle" i]',
-      '[class*="player-title" i]', '[class*="playerTitle" i]', '[class*="PlayerTitle" i]',
-      '[itemprop="name"]', '.video-title', 'h1'
-    ];
-    var seen = {};
+    var here = new URL(location.href);
+    var idKeys = ['viewkey', 'v', 'vid', 'id', 'aid', 'bvid', 'episode_id', 'video_id'];
+    for (var ki = 0; ki < idKeys.length; ki += 1) {
+      var pv = here.searchParams.get(idKeys[ki]);
+      if (pv) pageIds[idKeys[ki]] = pv;
+    }
+  } catch (e) { /* ignore */ }
+
+  var RAIL_SELECTOR = 'aside, nav, footer, [role="complementary"], [role="navigation"], '
+    + '[class*="related" i], [class*="recommend" i], [class*="sidebar" i], [class*="side-bar" i], '
+    + '[class*="comment" i], [class*="reply" i], [class*="guess" i], [class*="suggest" i], '
+    + '[class*="watch-next" i], [class*="upnext" i], [class*="thumb" i], .well, '
+    + '[id*="related" i], [id*="recommend" i], [id*="sidebar" i], [id*="comment" i]';
+
+  var isRail = function (el) {
+    try {
+      if (el.closest && el.closest(RAIL_SELECTOR)) return true;
+      var a = el.closest && el.closest('a[href]');
+      if (a) {
+        var u = new URL(a.getAttribute('href'), location.href);
+        if (/^https?:$/i.test(u.protocol)) {
+          for (var k in pageIds) {
+            if (!Object.prototype.hasOwnProperty.call(pageIds, k)) continue;
+            var v = u.searchParams.get(k);
+            if (v && v !== pageIds[k]) return true;
+          }
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return false;
+  };
+
+  try {
     var visible = function (el) {
       try {
         var rect = el.getBoundingClientRect();
@@ -72,25 +100,55 @@ const PAGE_TITLE_EXTRACT_SCRIPT = `(function () {
         return style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity || '1') > 0.05;
       } catch (e) { return false; }
     };
-    for (var si = 0; si < selectors.length && out.dom.length < 6; si += 1) {
-      var nodes;
-      try { nodes = document.querySelectorAll(selectors[si]); } catch (e) { continue; }
-      for (var n = 0; n < nodes.length && n < 4 && out.dom.length < 6; n += 1) {
-        var el = nodes[n];
-        var rawText = String(el.innerText || el.textContent || '');
-        var text = clean(rawText);
-        if (!text || text.length < 2 || text.length > 140) continue;
-        if (/[\\r\\n]/.test(rawText.trim())) continue; // 只要单行标题，排除导航/列表容器
-        var cls = String(el.className || '');
-        var inChrome = false;
-        try { inChrome = Boolean(el.closest && el.closest('nav, footer, button, [role="navigation"]')); } catch (e) { /* ignore */ }
-        if (inChrome && !/title/i.test(cls)) continue;
-        if (!visible(el)) continue;
-        if (seen[text]) continue;
-        seen[text] = 1;
-        out.dom.push(text);
+    var usableElement = function (el) {
+      var rawText = String(el.innerText || el.textContent || '');
+      var text = clean(rawText);
+      if (!text || text.length < 2 || text.length > 140) return '';
+      if (/[\\r\\n]/.test(rawText.trim())) return ''; // 只要单行标题，排除导航/列表容器
+      if (isRail(el)) return ''; // 排除侧栏 / 推荐 / 评论 / 指向其他视频的卡片
+      var cls = String(el.className || '');
+      var inChrome = false;
+      try { inChrome = Boolean(el.closest && el.closest('nav, footer, button, [role="navigation"]')); } catch (e) { /* ignore */ }
+      if (inChrome && !/title/i.test(cls)) return '';
+      if (!visible(el)) return '';
+      return text;
+    };
+    var pushUnique = function (arr, text) {
+      if (!text || arr.length >= 6) return;
+      for (var i = 0; i < arr.length; i += 1) if (arr[i] === text) return;
+      arr.push(text);
+    };
+    var collect = function (target, selectors) {
+      for (var si = 0; si < selectors.length && target.length < 6; si += 1) {
+        var nodes;
+        try { nodes = document.querySelectorAll(selectors[si]); } catch (e) { continue; }
+        for (var n = 0; n < nodes.length && n < 4 && target.length < 6; n += 1) {
+          pushUnique(target, usableElement(nodes[n]));
+        }
       }
-    }
+    };
+
+    // 主标题：优先视频详情区 / 主内容区的标题标签，再尝试通用标题类名
+    collect(out.domMain, [
+      '#videodetails .login_register_header',
+      '#videodetails h1', '#videodetails h2', '#videodetails h3', '#videodetails h4',
+      '[id*="videodetails" i] .login_register_header',
+      '[id*="videodetails" i] h1', '[id*="videodetails" i] h2', '[id*="videodetails" i] h3', '[id*="videodetails" i] h4',
+      '[class*="videodetails" i] h1', '[class*="videodetails" i] h2', '[class*="videodetails" i] h3', '[class*="videodetails" i] h4',
+      'main h1', 'article h1', '[role="main"] h1', 'h1',
+      '[class*="video-title" i]', '[class*="videoTitle" i]', '[class*="video_title" i]',
+      '[id*="video-title" i]', '[id*="videoTitle" i]',
+      '[class*="player-title" i]', '[class*="playerTitle" i]', '[class*="PlayerTitle" i]',
+      '[itemprop="name"]'
+    ]);
+    // 兜底候选：标题类名与主内容区常见标题标签
+    collect(out.dom, [
+      '[class*="video-title" i]', '[class*="videoTitle" i]', '[class*="video_title" i]',
+      '[id*="video-title" i]', '[id*="videoTitle" i]',
+      '[class*="player-title" i]', '[class*="playerTitle" i]', '[class*="PlayerTitle" i]',
+      '[itemprop="name"]', '.video-title',
+      'main h2', 'main h3', 'main h4', 'article h2', 'article h3', 'article h4', 'h2', 'h3', 'h4'
+    ]);
   } catch (e) { /* ignore */ }
 
   try {
@@ -257,6 +315,7 @@ function pickPageTitle(data, options = {}) {
   const groups = [
     { items: list(data.jsonld), doc: false },
     { items: list(data.meta), doc: false },
+    { items: list(data.domMain), doc: false },
     { items: list(data.dom), doc: false },
     { items: data.doc ? [data.doc] : [], doc: true },
   ];

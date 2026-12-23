@@ -14,6 +14,7 @@ const { friendlyError, extractErrorRaw } = require('../errors');
 const { createCookieSnapshot } = require('../locked-cookie');
 
 const PROG_PREFIX = '__PROG__|';
+const ITEM_PREFIX = '__ITEM__|';
 const DONE_PREFIX = '__DONE__|';
 const AUDIO_FORMATS = new Set(['mp3', 'm4a', 'flac', 'wav', 'aac', 'opus']);
 const SAFE_SELECTOR = /^[\w.,:+-]+$/;
@@ -39,11 +40,15 @@ function buildDownloadArgs(ctx) {
   const args = [
     '--ignore-config',
     '--color', 'never',
+    // 统一以 UTF-8 输出：Windows 下 yt-dlp（Python）默认按本地代码页（GBK）输出，管道读取会乱码
+    '--encoding', 'utf-8',
     '--newline',
     '--progress',
     '--progress-delta', '0.2',
     '--progress-template',
-    `download:${PROG_PREFIX}%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.title)s`,
+    `download:${PROG_PREFIX}%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s`,
+    // 当前下载条目标题单独用 --print 输出（UTF-8 稳定）：进度模板里的中文在 Windows 下仍可能按本地代码页输出而乱码
+    '--print', `before_dl:${ITEM_PREFIX}%(title)s`,
     '--print', `after_move:${DONE_PREFIX}%(filepath)s`,
     '--continue',
     '--retries', '3',
@@ -160,6 +165,7 @@ class YtdlpDownloader {
       const stdoutErrors = [];
       const outputs = [];
       let finalPath = '';
+      let currentItem = '';
       let rl = null;
 
       const cleanup = () => {
@@ -186,15 +192,21 @@ class YtdlpDownloader {
         else pauseSignal.addEventListener('abort', onPause, { once: true });
       }
 
-      rl = readline.createInterface({ input: child.stdout });
+      rl = readline.createInterface({ input: child.stdout.setEncoding('utf8') });
       rl.on('line', (line) => {
         const text = String(line).trim();
         if (!text) return;
 
+        if (text.startsWith(ITEM_PREFIX)) {
+          const item = text.slice(ITEM_PREFIX.length).trim();
+          if (item && item !== 'NA') currentItem = item;
+          return;
+        }
+
         if (text.startsWith(PROG_PREFIX)) {
           const rest = text.slice(PROG_PREFIX.length);
           const parts = rest.split('|');
-          const [pctRaw, dlRaw, totalRaw, estRaw, speedRaw, etaRaw, ...titleParts] = parts;
+          const [pctRaw, dlRaw, totalRaw, estRaw, speedRaw, etaRaw] = parts;
           let percent = parseFloat(String(pctRaw).replace('%', '').trim());
           if (!Number.isFinite(percent)) percent = 0;
           let downloaded = parseNumber(dlRaw);
@@ -203,8 +215,7 @@ class YtdlpDownloader {
           if (total <= 0 && downloaded > 0 && percent > 0) total = downloaded / (percent / 100);
           const speed = parseNumber(speedRaw);
           const eta = parseNumber(etaRaw);
-          const itemTitle = titleParts.join('|').trim();
-          onProgress(downloaded, total, { percent, speed, eta, itemTitle });
+          onProgress(downloaded, total, { percent, speed, eta, itemTitle: currentItem });
           return;
         }
 
@@ -226,8 +237,9 @@ class YtdlpDownloader {
         }
       });
 
+      child.stderr.setEncoding('utf8');
       child.stderr.on('data', (chunk) => {
-        stderr = (stderr + chunk.toString()).slice(-16000);
+        stderr = (stderr + chunk).slice(-16000);
       });
       child.on('error', (err) => {
         const error = new Error(`无法启动 yt-dlp（${exe}）：${err.message}。请到「设置 → 工具」检查安装状态`);

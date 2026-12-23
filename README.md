@@ -6,7 +6,7 @@
 - **FFmpeg**：负责高清音视频合并、音频提取转码（MP3 / M4A / FLAC / WAV）、字幕/封面/元数据嵌入，以及原生 HLS / DASH 链路的合并。
 - **Deno**：yt-dlp 新版 JavaScript 运行时，用于求解部分站点（如 YouTube）的播放签名，提升解析与下载成功率；已随应用内置。
 
-界面与交互参考 Desktop Downloader：解析首页、下载管理、下载历史、设置四个页面，并新增第五个页面「网页嗅探」——内置浏览窗口打开任意网页，自动捕获浏览器实际请求的未加密媒体地址（HLS / DASH / 视频直链），用于 yt-dlp 尚未覆盖的站点。支持深色 / 浅色 / 跟随系统主题。
+界面与交互参考 Desktop Downloader：解析首页、下载管理、下载历史、设置四个页面，并新增第五个页面「网页嗅探」——内置浏览窗口打开任意网页，自动捕获浏览器实际请求的未加密媒体地址（HLS / DASH / 视频直链），用于 yt-dlp 尚未覆盖的站点。支持深色 / 浅色 / 跟随系统主题。界面采用自绘无边框标题栏与「墨与烬」视觉体系（墨黑框架 + 暖纸或暖墨画布 + 朱砂橙强调色，Bahnschrift 展示字体 + 细点阵背景），应用图标为墨黑圆角底 + 取景框四角 + 朱砂播放三角 + 金色星点。
 
 > **合规声明**：本工具仅用于下载你自己拥有版权、已获得明确授权，或本身可合法公开保存的内容。它不包含任何 DRM 破解、签名绕过或平台反爬能力，也不针对任何特定商业平台做适配。yt-dlp / FFmpeg 仅作为通用后端调用，本项目不为其添加任何站点专用的解析或绕过逻辑，也不提供付费内容绕过。请遵守目标站点服务条款与当地法律。
 
@@ -171,7 +171,7 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
   - 直接由媒体元素播放、响应头为 `audio/*` 的音频流；
   - `.ts`、`.m4s`、`aac` 等分片不会单独列出，避免列表刷屏（HLS / DASH 下载时会自动拉取全部分片）。
 - 每条记录会保存捕获时的来源页面、Referer、User-Agent 以及该 URL 对应的 Cookie（下载时再从会话里取一次最新值），加入下载队列时一并传给内置下载器：HTTP / HLS / DASH 下载器作为请求头发送，yt-dlp 任务通过 `--add-headers` 传递 Cookie。
-- 主窗口的嗅探列表上方会显示当前页面的主视频标题；所有嗅探下载统一以该标题命名文件（不再使用 URL 文件名或 `(HLS)` / `(DASH)` 后缀），同一页面下载多个视频时依次追加 ` (2)`、` (3)`… 后缀；目标目录已有同名文件或任务时同样自动跳号，避免覆盖。
+- 主窗口的嗅探列表上方会显示当前页面的主视频标题；所有嗅探下载统一以该标题命名文件（不再使用 URL 文件名或 `(HLS)` / `(DASH)` 后缀），同一页面下载多个视频时依次追加 ` (2)`、` (3)`… 后缀；目标目录已有同名文件或任务时同样自动跳号，避免覆盖。主标题按 JSON-LD（`VideoObject` 等）→ `og:title` / `twitter:title` 等元信息 → 播放器主标题 DOM（`.video-title`、`h1` 等）→ 清洗后的 `document.title` 的顺序提取，自动剥离“_哔哩哔哩_bilibili”“- YouTube”等站点后缀，并过滤纯站点名（如“抖音”“91porn”）、站点口号与“加载中”等占位词；页面异步渲染标题时会在加载完成后补抓。
 - 嗅探窗口支持后退 / 前进 / 刷新（也可用 `Alt+←` / `Alt+→` / `F5`，`Ctrl+L` 聚焦地址栏）；页面内的弹窗链接会在同一窗口打开。工具栏右侧实时显示已捕获条数，点击即可回到主窗口的「网页嗅探」页面。
 - 嗅探列表只保存在内存中，重启应用后清空；下载完成的任务照常进入「下载历史」，历史记录中保留了当时嗅探带入的 Cookie，可直接「重新下载」。
 
@@ -211,7 +211,7 @@ Partitions/sniffer/  网页嗅探窗口的独立会话数据（Cookie、缓存�
 ## 测试与打包
 
 ```bash
-npm test                  # 嗅探命名回归测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
+npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
 node test/smoke-test.js
 npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（纯 Node 实现，无额外依赖）
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe
@@ -230,6 +230,7 @@ main.js                        Electron 主进程、IPC、剪贴板监控、通�
 preload.js                     渲染进程安全桥接（contextBridge）
 renderer/                      主界面（index.html / styles.css / app.js）与嗅探窗口工具栏（sniffer.html / sniffer.css / sniffer.js）
 src/sniffer.js                 网页嗅探：独立会话、内嵌浏览视图、网络请求抓取、Cookie/Referer 收集与任务生成
+src/core/page-title.js         嗅探页面主视频标题提取：页面内注入脚本 + 候选项清洗 / 站点后缀剥离 / 站点名过滤
 src/core/manager.js            任务队列、调度、暂停/继续、历史写入
 src/core/ytdlp.js              yt-dlp 参数封装、解析输出归一化、预设与体积估算
 src/core/tools.js              工具检测（yt-dlp / ffmpeg / deno）与 yt-dlp 安装
@@ -246,6 +247,7 @@ scripts/github-release.js      GitHub Release 辅助：仓库/凭据解析、创
 scripts/make-icon.js           生成应用图标（PNG / ICO）
 build/icon.png|icon.ico        应用图标
 test/smoke-test.js             本地冒烟测试
+test/page-title.test.js        页面主标题提取单元测试
 bin/yt-dlp.exe                 内置 yt-dlp（独立版）
 bin/deno.exe                   内置 Deno
 bin/ffmpeg.exe / ffprobe.exe   内置 FFmpeg / FFprobe

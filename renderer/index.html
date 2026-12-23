@@ -8,17 +8,28 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <div class="titlebar" id="titlebar">
+    <span class="titlebar-mark" aria-hidden="true">
+      <svg viewBox="0 0 40 40" width="22" height="22" fill="none">
+        <g stroke="#f6edde" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12.6 11.6H9.9A3.8 3.8 0 0 0 6.1 15.4v4.1"/>
+          <path d="M27.4 11.6h2.7a3.8 3.8 0 0 1 3.8 3.8v4.1"/>
+          <path d="M12.6 28.4H9.9a3.8 3.8 0 0 1-3.8-3.8v-4.1"/>
+          <path d="M27.4 28.4h2.7a3.8 3.8 0 0 0 3.8-3.8v-4.1"/>
+        </g>
+        <path d="M17.3 14.8c0-1.1 1.2-1.75 2.1-1.2l7.6 4.4c.9.5.9 1.9 0 2.5l-7.6 4.4c-.9.5-2.1-.1-2.1-1.2z" fill="#ff6b35"/>
+        <circle cx="32.6" cy="8.4" r="1.7" fill="#ffc65c"/>
+      </svg>
+    </span>
+    <span class="titlebar-name">万能抓取</span>
+    <span class="titlebar-tag">OMNIGRAB</span>
+    <span class="titlebar-spacer"></span>
+    <span class="titlebar-note"><i></i>本地运行 · 数据不上传</span>
+  </div>
+
   <div class="app">
     <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7.5 10 4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/></svg>
-        </div>
-        <div class="brand-text">
-          <div class="brand-name">万能抓取</div>
-          <div class="brand-sub">OmniGrab · 通用视频下载器</div>
-        </div>
-      </div>
+      <div class="nav-label">工作台 <i>WORKSPACE</i></div>
 
       <nav class="nav" id="nav">
         <button class="nav-item active" data-page="home">
@@ -65,7 +76,7 @@
           <div class="home-inner">
             <header class="home-hero">
               <div class="hero-kicker"><span class="pill">yt-dlp + FFmpeg</span><span>支持 1800+ 常见站点</span></div>
-              <h1>粘贴链接，<span class="grad-text">一键保存视频</span></h1>
+              <h1>粘贴链接，<span class="grad-text">把视频留在本地</span></h1>
               <p>自动解析标题、封面、清晰度与体积，选好画质即可加入下载队列。</p>
             </header>
 

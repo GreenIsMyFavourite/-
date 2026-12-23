@@ -1862,7 +1862,7 @@ function updateSniffTitleBar() {
   row.classList.toggle('hidden', !info.hasPage && !info.title);
   let display = info.title;
   if (!display && info.loading) display = '页面加载中，正在获取标题…';
-  else if (!display && st.open && st.pageUrl) display = '未获取到页面标题';
+  else if (!display && st.open && st.pageUrl) display = '未能识别页面标题，将使用链接文件名';
   else if (!display) display = '尚未嗅探页面';
   text.textContent = display;
   text.title = info.title && st.pageUrl ? `${info.title}\n${st.pageUrl}` : (info.title || st.pageUrl || '');

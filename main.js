@@ -422,7 +422,11 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     title: '万能抓取 · 通用视频下载器',
-    backgroundColor: dark ? '#0b1220' : '#f3f5fa',
+    icon: path.join(__dirname, 'build', 'icon.ico'),
+    // 无边框标题栏：界面自绘顶部栏，系统只保留最小化/最大化/关闭按钮（仍支持贴靠与缩放）
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#0c0b0a', symbolColor: '#efe6d6', height: 44 },
+    backgroundColor: '#0c0b0a',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

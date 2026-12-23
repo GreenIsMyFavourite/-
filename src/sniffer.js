@@ -8,8 +8,10 @@
 const path = require('node:path');
 const { BrowserWindow, WebContentsView, session } = require('electron');
 const { uid, formatBytes, sanitizeFilename } = require('./core/utils');
+const { PAGE_TITLE_EXTRACT_SCRIPT, pickPageTitle } = require('./core/page-title');
 
 const PARTITION = 'persist:sniffer';
+const TITLEBAR_HEIGHT = 44;
 const TOOLBAR_HEIGHT = 56;
 const MAX_ITEMS = 300;
 const MAX_PENDING = 600;
@@ -204,6 +206,9 @@ class Sniffer {
     this._attached = false;
     this._pending = new Map();
     this._itemsTimer = null;
+    this._titleTimer = null;
+    this._titleLateTimer = null;
+    this._titleToken = 0;
     this._proxyPromise = null;
     this._appliedProxy = null;
 
@@ -462,6 +467,52 @@ class Sniffer {
     }, 150);
   }
 
+  /* ===================== 页面主视频标题提取 ===================== */
+  _clearTitleTimers() {
+    if (this._titleTimer) { clearTimeout(this._titleTimer); this._titleTimer = null; }
+    if (this._titleLateTimer) { clearTimeout(this._titleLateTimer); this._titleLateTimer = null; }
+  }
+
+  // 页面加载 / 标题变化后提取一次主标题，并延迟补抓一次（等待 SPA 异步渲染标题）
+  _scheduleTitleExtract(delay = 350) {
+    if (!this.view || !this.window || this.window.isDestroyed()) return;
+    const url = this.pageUrl;
+    if (!url) return;
+    this._clearTitleTimers();
+    this._titleTimer = setTimeout(() => {
+      this._titleTimer = null;
+      this._extractTitleFromPage(url);
+    }, delay);
+    if (delay <= 400) {
+      this._titleLateTimer = setTimeout(() => {
+        this._titleLateTimer = null;
+        if (this.pageUrl === url) this._extractTitleFromPage(url);
+      }, 1800);
+    }
+  }
+
+  async _extractTitleFromPage(url) {
+    const view = this.view;
+    const wc = view && view.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    const token = ++this._titleToken;
+    let data = null;
+    try {
+      data = await wc.executeJavaScript(PAGE_TITLE_EXTRACT_SCRIPT, false);
+    } catch (_) {
+      return; // 页面跳转 / 销毁时脚本可能被拒绝
+    }
+    if (token !== this._titleToken) return; // 已有更新的一次提取
+    if (!this.window || this.window.isDestroyed() || this.view !== view) return;
+    if (this.pageUrl !== url) return;
+    const title = pickPageTitle(data, { host: hostOf(url) });
+    if (title === this.pageTitle) return;
+    this.pageTitle = title;
+    this._updateWindowTitle();
+    this._backfillPageMeta();
+    this.emitState();
+  }
+
   // 页面标题 / 地址就绪后，补齐同一页面早期捕获条目的页面信息与 Referer
   _backfillPageMeta() {
     const pageUrl = this.pageUrl || '';
@@ -522,7 +573,10 @@ class Sniffer {
       minWidth: 900,
       minHeight: 600,
       title: '网页嗅探 · 万能抓取',
-      backgroundColor: light ? '#f3f5fa' : '#0b1220',
+      icon: path.join(this.appRoot, 'build', 'icon.ico'),
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#0c0b0a', symbolColor: '#efe6d6', height: TITLEBAR_HEIGHT },
+      backgroundColor: '#0c0b0a',
       autoHideMenuBar: true,
       webPreferences: {
         preload: path.join(this.appRoot, 'preload.js'),
@@ -549,7 +603,7 @@ class Sniffer {
       },
     });
     try {
-      if (typeof view.setBackgroundColor === 'function') view.setBackgroundColor(light ? '#ffffff' : '#0f172a');
+      if (typeof view.setBackgroundColor === 'function') view.setBackgroundColor(light ? '#f3ede2' : '#100f0d');
     } catch (_) { /* ignore */ }
     this.view = view;
     this.window.contentView.addChildView(view);
@@ -582,34 +636,45 @@ class Sniffer {
     wc.on('did-stop-loading', () => {
       this.loading = false;
       this.syncNav();
+      this._scheduleTitleExtract(350);
       this.emitState();
     });
+    wc.on('dom-ready', () => {
+      this._scheduleTitleExtract(400);
+    });
     wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace && this.error) {
+      if (!isMainFrame || isInPlace) return;
+      // 新页面开始加载：旧标题与待执行的提取一律作废
+      this._clearTitleTimers();
+      this._titleToken += 1;
+      if (this.error) {
         this.error = '';
         this.emitState();
       }
     });
     wc.on('did-navigate', (_event, nextUrl) => {
       this.pageUrl = nextUrl;
-      this.pageTitle = wc.getTitle() || '';
+      this.pageTitle = '';
       this.syncNav();
       this._updateWindowTitle();
       this._backfillPageMeta();
+      this._scheduleTitleExtract(400);
       this.emitState();
     });
     wc.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
       if (!isMainFrame) return;
       this.pageUrl = nextUrl;
       this.syncNav();
+      this._scheduleTitleExtract(400);
       this._backfillPageMeta();
       this.emitState();
     });
-    wc.on('page-title-updated', (_event, title) => {
-      this.pageTitle = title || '';
-      this._updateWindowTitle();
-      this._backfillPageMeta();
-      this.emitState();
+    wc.on('page-title-updated', () => {
+      // document.title 只作为候选之一，统一走页面内标题提取与清洗
+      this._scheduleTitleExtract(250);
+    });
+    wc.on('did-finish-load', () => {
+      this._scheduleTitleExtract(250);
     });
     wc.on('did-fail-load', (_event, code, desc, _validatedURL, isMainFrame) => {
       if (!isMainFrame || code === -3) return; // -3 = ERR_ABORTED（用户中断或重定向）
@@ -645,6 +710,8 @@ class Sniffer {
   }
 
   _detachView() {
+    this._clearTitleTimers();
+    this._titleToken += 1;
     const view = this.view;
     this.view = null;
     this._pending.clear();
@@ -669,9 +736,9 @@ class Sniffer {
     try {
       [width, height] = this.window.getContentSize();
     } catch (_) { return; }
-    const bodyHeight = this.hasPage ? Math.max(0, height - TOOLBAR_HEIGHT) : 0;
+    const bodyHeight = this.hasPage ? Math.max(0, height - TITLEBAR_HEIGHT - TOOLBAR_HEIGHT) : 0;
     try {
-      this.view.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: Math.max(0, width), height: bodyHeight });
+      this.view.setBounds({ x: 0, y: TITLEBAR_HEIGHT + TOOLBAR_HEIGHT, width: Math.max(0, width), height: bodyHeight });
     } catch (_) { /* ignore */ }
   }
 
@@ -729,6 +796,8 @@ class Sniffer {
       this.hasPage = true;
       this.pageUrl = url;
       this.pageTitle = '';
+      this._clearTitleTimers();
+      this._titleToken += 1;
       this.loading = true;
       this.canGoBack = false;
       this.canGoForward = false;

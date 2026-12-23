@@ -119,7 +119,7 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
   - Cookie 文件：Netscape 格式 `cookies.txt`，传给 `--cookies`
   - 从浏览器自动读取：选择浏览器与配置名称，传给 `--cookies-from-browser`
 - 单条任务可在首页「Cookie」下拉中覆盖全局设置。
-- 若报 `Could not copy Chrome cookie database`，通常是浏览器正在运行占用 Cookie 数据库，请完全退出浏览器后重试或改用 Cookie 文件。
+- 浏览器运行时会锁住 Cookie 数据库（yt-dlp 报 `Could not copy Chrome cookie database`）：解析与下载阶段都会自动改为**不带 Cookie** 重试一次（公开视频不受影响），界面会提示已跳过浏览器 Cookie；若内容本身需要登录态（年龄限制、会员、私有视频），请完全退出浏览器后重试，或改用 Cookie 文件方式。
 
 ## 扩展支持：yt-dlp 未覆盖的站点
 
@@ -211,9 +211,9 @@ Partitions/sniffer/  网页嗅探窗口的独立会话数据（Cookie、缓存�
 ## 测试与打包
 
 ```bash
-npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
+npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + Cookie 回退测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
 node test/smoke-test.js
-npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（纯 Node 实现，无额外依赖）
+npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（256px 为 PNG 帧，更小尺寸为 BMP 帧，确保 exe 与窗口图标被 Windows 正确识别；纯 Node 实现，无额外依赖）
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe
 npm run update:tools      # 检查并更新 bin/ 内置工具到最新版（-- --check 仅检查）
 npm run build:portable    # 生成免安装便携目录 dist/OmniGrab-<版本>-win-x64/ 与同名 zip
@@ -245,9 +245,10 @@ scripts/build-portable.js      便携版打包：electron-builder dir → 重命
 scripts/release.js             一键发版：更新工具 → 升版本号 → 打包 → 生成 SHA256 → 提交推送 → 发布 GitHub Release
 scripts/github-release.js      GitHub Release 辅助：仓库/凭据解析、创建或复用 Release、流式上传附件
 scripts/make-icon.js           生成应用图标（PNG / ICO）
-build/icon.png|icon.ico        应用图标
+build/icon.png|icon.ico|icon.svg  应用图标（源文件与矢量版）
 test/smoke-test.js             本地冒烟测试
 test/page-title.test.js        页面主标题提取单元测试
+test/cookie-fallback.test.js   浏览器 Cookie 被占用时的识别与跳过 Cookie 参数测试
 bin/yt-dlp.exe                 内置 yt-dlp（独立版）
 bin/deno.exe                   内置 Deno
 bin/ffmpeg.exe / ffprobe.exe   内置 FFmpeg / FFprobe

@@ -87,10 +87,11 @@ function buildDownloadArgs(ctx) {
 
   appendPluginArgs(args, settings);
   appendJsRuntimeArgs(args, tools);
-  appendNetworkArgs(args, settings, task.cookieMode, {
+  appendNetworkArgs(args, settings, task._noCookie ? 'none' : task.cookieMode, {
     referer: task.referer || undefined,
     userAgent: task.userAgent || undefined,
     proxy: task._noProxy ? null : undefined,
+    cookies: task._noCookie ? false : undefined,
   });
   // 网页嗅探带入的 Cookie（yt-dlp 支持 --add-headers 传递 Cookie 头）
   if (task.cookieHeader) args.push('--add-headers', `Cookie: ${task.cookieHeader}`);

@@ -229,6 +229,7 @@ function bindIpc() {
         signal: ac.signal,
       });
       if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
+      if (data.cookieSkipped) log('WARN', `解析 ${url} 时浏览器 Cookie 数据库被占用，已自动跳过浏览器 Cookie 重试`);
       log('INFO', `解析成功：${data.title}（${data.isPlaylist ? `${data.entryCount} 项列表` : `${data.maxHeight || '?'}P`}）`);
       return { ok: true, data };
     } catch (err) {

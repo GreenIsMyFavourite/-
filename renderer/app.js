@@ -409,6 +409,9 @@ async function analyze(rawUrl) {
     }
     state.home.result = res.data;
     state.home.error = null;
+    if (res.data && res.data.cookieSkipped) {
+      toast('浏览器正在运行，Cookie 数据库被占用：已自动跳过浏览器 Cookie 继续解析（公开视频不受影响；需要登录的内容请先退出浏览器或改用 Cookie 文件）');
+    }
     initHomeSelection(res.data);
     renderHomeResult();
     renderAnalyzeError();

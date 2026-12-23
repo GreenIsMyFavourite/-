@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { killTree } = require('./utils');
-const { friendlyError, extractErrorRaw, fatalError, cleanRaw } = require('./errors');
+const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked } = require('./errors');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -110,6 +110,7 @@ function appendNetworkArgs(args, settings, cookieMode, overrides = {}) {
   const userAgent = cleanHeaderValue(overrides.userAgent === undefined ? settings.userAgent : overrides.userAgent);
   if (referer) args.push('--referer', referer);
   if (userAgent) args.push('--user-agent', userAgent);
+  if (overrides.cookies === false) return 'none';
   const mode = cookieMode && cookieMode !== 'inherit' ? cookieMode : (settings.cookieMode || 'none');
   if (mode === 'file') {
     const cookieFile = String(settings.cookieFile || '').trim();
@@ -493,26 +494,45 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
     throw fatalError('未检测到 yt-dlp，无法解析视频', '请先到「设置 → 工具」点击「一键安装 yt-dlp」');
   }
   const exe = tool.runPath || tool.path || 'yt-dlp';
-  const args = [
-    '--ignore-config',
-    '--color', 'never',
-    '--flat-playlist',
-    '--skip-download',
-    '--dump-single-json',
-    '--playlist-end', '300',
-    '--socket-timeout', String(Math.min(60, Math.max(10, Number(settings.timeoutSec) || 30))),
-  ];
-  // 解析页面阶段不附加自定义 Referer / User-Agent，避免全局防盗链设置干扰站点解析
-  appendNetworkArgs(args, settings, cookieMode, { referer: null, userAgent: null });
-  appendJsRuntimeArgs(args, tools);
-  appendPluginArgs(args, settings);
-  args.push(url);
+  const buildArgs = (netArgs) => {
+    const list = [
+      '--ignore-config',
+      '--color', 'never',
+      '--flat-playlist',
+      '--skip-download',
+      '--dump-single-json',
+      '--playlist-end', '300',
+      '--socket-timeout', String(Math.min(60, Math.max(10, Number(settings.timeoutSec) || 30))),
+      ...netArgs,
+    ];
+    // 解析页面阶段不附加自定义 Referer / User-Agent，避免全局防盗链设置干扰站点解析
+    appendJsRuntimeArgs(list, tools);
+    appendPluginArgs(list, settings);
+    list.push(url);
+    return list;
+  };
 
-  let res;
-  try {
-    res = await runCapture(exe, args, { timeoutMs, signal });
-  } catch (err) {
-    throw fatalError(`无法启动 yt-dlp：${err.message}`, '请到「设置 → 工具」检查 yt-dlp 路径');
+  const runOnce = async (list) => {
+    try {
+      return await runCapture(exe, list, { timeoutMs, signal });
+    } catch (err) {
+      throw fatalError(`无法启动 yt-dlp：${err.message}`, '请到「设置 → 工具」检查 yt-dlp 路径');
+    }
+  };
+
+  const netArgs = [];
+  const mode = appendNetworkArgs(netArgs, settings, cookieMode, { referer: null, userAgent: null });
+  let res = await runOnce(buildArgs(netArgs));
+  let cookieSkipped = false;
+  if (!res.ok && !res.aborted && mode === 'browser') {
+    const firstRaw = extractErrorRaw(res.stderr, res.stdout);
+    if (isCookieDbLocked(firstRaw)) {
+      // 浏览器正在运行会锁住 Cookie 数据库：自动改为不带 Cookie 重试一次
+      const retryNetArgs = [];
+      appendNetworkArgs(retryNetArgs, settings, cookieMode, { referer: null, userAgent: null, cookies: false });
+      res = await runOnce(buildArgs(retryNetArgs));
+      cookieSkipped = true;
+    }
   }
   if (res.aborted) {
     if (signal && signal.aborted) throw fatalError('解析已取消');
@@ -540,6 +560,7 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
   }
 
   const result = normalizeInfo(info, { url });
+  if (cookieSkipped) result.cookieSkipped = true;
   if (thumbnail && result.thumbnail) {
     result.thumbData = await fetchThumbData(result.thumbnail, result.webpageUrl || url);
   }

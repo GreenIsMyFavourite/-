@@ -8,6 +8,7 @@ const {
   uid, sleep, detectType, sanitizeFilename, filenameFromUrl, CancelError, PauseError,
   stripKnownExt,
 } = require('./utils');
+const { isCookieDbLocked } = require('./errors');
 const HttpDownloader = require('./downloaders/http');
 const HlsDownloader = require('./downloaders/hls');
 const DashDownloader = require('./downloaders/dash');
@@ -614,6 +615,20 @@ class DownloadManager extends EventEmitter {
         } catch (err) {
           if (controller.canceled || err instanceof CancelError) throw err;
           if (err instanceof PauseError || controller.paused) throw new PauseError();
+          // 浏览器正在运行锁住 Cookie 数据库：自动改为不带浏览器 Cookie 重试，不消耗重试次数
+          const effectiveCookieMode = task.cookieMode && task.cookieMode !== 'inherit'
+            ? task.cookieMode : this.settings.cookieMode;
+          if (effectiveCookieMode === 'browser' && !task._noCookie && isCookieDbLocked(`${err.raw || ''}\n${err.message || ''}`)) {
+            task._noCookie = true;
+            task.error = '';
+            task.errorRaw = '';
+            task.attempt = 0;
+            attempt -= 1;
+            this.emitEvent('status', task);
+            this.emit('log', `任务 ${task.id} 浏览器 Cookie 数据库被占用，已自动改为不带 Cookie 重试；如需登录态请退出浏览器或改用 Cookie 文件：${task.filename || task.title || ''}`);
+            await sleep(300);
+            continue;
+          }
           lastError = err;
           task.error = clampErrorRaw(`第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
           task.errorRaw = clampErrorRaw(err.raw || '');
@@ -674,6 +689,7 @@ class DownloadManager extends EventEmitter {
       delete task._resumeAfterPause;
       delete task._controller;
       delete task._noProxy;
+      delete task._noCookie;
       delete task._emitProgress;
       delete task._samples;
       this.running -= 1;

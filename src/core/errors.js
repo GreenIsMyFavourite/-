@@ -5,11 +5,18 @@
 
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
+const COOKIE_DB_LOCKED_RE = /Could not copy .*cookie database|Cookie database is locked|cookie database.*(?:locked|in use|busy)|cookies\.sqlite.*(?:locked|busy)/i;
+
+// 浏览器运行中会锁住 Cookie 数据库（yt-dlp 报 Could not copy ... cookie database）
+function isCookieDbLocked(value) {
+  return COOKIE_DB_LOCKED_RE.test(String(value || ''));
+}
+
 const RULES = [
   {
-    re: /Could not copy .*cookie database/i,
+    re: /Could not copy .*cookie database|Cookie database is locked|cookie database.*(?:locked|in use|busy)|cookies\.sqlite.*(?:locked|busy)/i,
     message: '读取浏览器 Cookie 失败：Cookie 数据库被占用',
-    hint: '请先完全退出 Chrome / Edge 后重试，或改用「Cookie 文件」方式',
+    hint: '浏览器正在运行占用了 Cookie 数据库；可完全退出浏览器后重试，或改用「Cookie 文件」方式',
     retryable: false,
   },
   {
@@ -204,4 +211,6 @@ function fatalError(message, hint = '', raw = '') {
   return err;
 }
 
-module.exports = { friendlyError, extractErrorRaw, cleanRaw, fatalError, stripPrefixes };
+module.exports = {
+  friendlyError, extractErrorRaw, cleanRaw, fatalError, stripPrefixes, isCookieDbLocked,
+};

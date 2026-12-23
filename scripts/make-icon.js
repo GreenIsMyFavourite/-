@@ -223,6 +223,42 @@ function encodePng(size, rgba) {
   ]);
 }
 
+// 经典 32bpp BMP/DIB 图标帧（自下而上 BGRA + 1bpp AND 掩码）。
+// Windows 外壳对 16–128px 小尺寸只稳定识别 DIB 帧，PNG 帧仅用于 256px。
+function encodeDib(size, rgba) {
+  const xorSize = size * size * 4;
+  const maskStride = Math.ceil(size / 32) * 4;
+  const maskSize = maskStride * size;
+  const out = Buffer.alloc(40 + xorSize + maskSize);
+  out.writeUInt32LE(40, 0); // biSize
+  out.writeInt32LE(size, 4); // biWidth
+  out.writeInt32LE(size * 2, 8); // biHeight（XOR + AND）
+  out.writeUInt16LE(1, 12); // biPlanes
+  out.writeUInt16LE(32, 14); // biBitCount
+  out.writeUInt32LE(0, 16); // biCompression = BI_RGB
+  out.writeUInt32LE(xorSize + maskSize, 20); // biSizeImage
+  let p = 40;
+  for (let y = size - 1; y >= 0; y -= 1) {
+    for (let x = 0; x < size; x += 1) {
+      const s = (y * size + x) * 4;
+      out[p] = rgba[s + 2];
+      out[p + 1] = rgba[s + 1];
+      out[p + 2] = rgba[s];
+      out[p + 3] = rgba[s + 3];
+      p += 4;
+    }
+  }
+  let m = 40 + xorSize;
+  for (let y = size - 1; y >= 0; y -= 1) {
+    for (let x = 0; x < size; x += 1) {
+      const alpha = rgba[(y * size + x) * 4 + 3];
+      if (alpha < 8) out[m + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+    m += maskStride;
+  }
+  return out;
+}
+
 function encodeIco(entries) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0);
@@ -232,17 +268,18 @@ function encodeIco(entries) {
   let offset = 6 + dir.length;
   entries.forEach((entry, i) => {
     const base = i * 16;
+    const data = entry.data || entry.png;
     dir[base] = entry.size >= 256 ? 0 : entry.size;
     dir[base + 1] = entry.size >= 256 ? 0 : entry.size;
     dir[base + 2] = 0;
     dir[base + 3] = 0;
     dir.writeUInt16LE(1, base + 4);
     dir.writeUInt16LE(32, base + 6);
-    dir.writeUInt32LE(entry.png.length, base + 8);
+    dir.writeUInt32LE(data.length, base + 8);
     dir.writeUInt32LE(offset, base + 12);
-    offset += entry.png.length;
+    offset += data.length;
   });
-  return Buffer.concat([header, dir, ...entries.map((entry) => entry.png)]);
+  return Buffer.concat([header, dir, ...entries.map((entry) => entry.data || entry.png)]);
 }
 
 // 与位图同构的矢量版（界面内联/文档复用）
@@ -288,7 +325,10 @@ function main() {
   const png512 = encodePng(512, render(512));
   fs.writeFileSync(path.join(OUT_DIR, 'icon.png'), png512);
   const sizes = [256, 128, 64, 48, 32, 16];
-  const entries = sizes.map((size) => ({ size, png: encodePng(size, render(size)) }));
+  const entries = sizes.map((size) => {
+    const rgba = render(size);
+    return { size, data: size >= 256 ? encodePng(size, rgba) : encodeDib(size, rgba) };
+  });
   fs.writeFileSync(path.join(OUT_DIR, 'icon.ico'), encodeIco(entries));
   fs.writeFileSync(path.join(OUT_DIR, 'icon.svg'), ICON_SVG);
   process.stdout.write(`[make-icon] 已生成 build/icon.png（${png512.length} 字节）、build/icon.ico（${sizes.join('/')}）与 build/icon.svg\n`);

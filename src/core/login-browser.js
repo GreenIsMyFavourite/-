@@ -23,11 +23,35 @@ const LOGIN_WAIT_TIMEOUT = 10 * 60 * 1000;
 let baseDir = '';
 let exeCache = '';
 let cookieCache = null; // { mtimeMs, size, at, cookies }
+let loginChild = null; // 当前可见专用登录窗口的浏览器进程
+let loginFinishPromise = null;
 
 function configureLoginBrowser(dir) {
   baseDir = dir ? path.resolve(String(dir)) : '';
   exeCache = '';
   cookieCache = null;
+  loginChild = null;
+  loginFinishPromise = null;
+}
+
+// 可见登录窗口的命令行：故意不带任何远程调试/自动化参数！
+// 新版 Google 登录页检测到远程调试端口（或自动化特征）会报「此浏览器或应用可能不安全」并拒绝登录；
+// 登录阶段只使用普通浏览器窗口，登录完成后关闭窗口，再用同 profile 的无界面实例通过 DevTools 读取 Cookie。
+function loginWindowArgs(userDataDir, url) {
+  return [
+    `--user-data-dir=${userDataDir}`,
+    '--profile-directory=Default',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--new-window',
+    String(url || '').trim() || 'https://www.youtube.com/',
+  ];
+}
+
+function childAlive(child) {
+  if (!child) return false;
+  if (child.exitCode !== null || child.signalCode !== null) return false;
+  return true;
 }
 
 function getLoginUserDataDir() {
@@ -194,6 +218,7 @@ async function createLoginCookieFile(options = {}) {
 }
 
 // 打开可见的专用登录窗口（独立 profile，不读取系统默认配置、不影响日常浏览器）
+// 窗口本身不启用远程调试端口，避免 Google 登录页判定为“不安全的浏览器/应用”。
 async function openLoginWindow(url) {
   if (process.platform !== 'win32') return { ok: false, error: '专用登录窗口仅支持 Windows' };
   const ud = getLoginUserDataDir();
@@ -201,41 +226,35 @@ async function openLoginWindow(url) {
   const exe = getLoginExecutable();
   if (!exe) return { ok: false, error: '未找到 Microsoft Edge 或 Google Chrome' };
   try { fs.mkdirSync(ud, { recursive: true }); } catch (err) { return { ok: false, error: err.message }; }
+  if (childAlive(loginChild)) return { ok: true, userDataDir: ud, reused: true };
+  // 清理上次无界面读取残留的调试端口文件，避免误判窗口仍可连接
+  removePortFile();
   const target = String(url || '').trim() || 'https://www.youtube.com/';
   let spawnError = null;
+  let exitedEarly = false;
+  let child = null;
   try {
-    const child = spawn(exe, [
-      `--user-data-dir=${ud}`,
-      '--profile-directory=Default',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-sync',
-      '--remote-debugging-port=0',
-      '--remote-allow-origins=*',
-      '--new-window',
-      target,
-    ], { windowsHide: false, stdio: 'ignore' });
-    child.once('error', (err) => { spawnError = err; });
-    try { child.unref(); } catch (_) { /* ignore */ }
+    child = spawn(exe, loginWindowArgs(ud, target), { windowsHide: false, stdio: 'ignore' });
+    child.once('error', (err) => { spawnError = err; if (loginChild === child) loginChild = null; });
+    child.once('exit', () => { exitedEarly = true; if (loginChild === child) loginChild = null; });
+    loginChild = child;
   } catch (err) {
     return { ok: false, error: err.message };
   }
-  const deadline = Date.now() + 15000;
+  // 无远程调试端口可等待：观察子进程存活一段时间即可确认窗口已正常启动
+  const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
     if (spawnError) return { ok: false, error: spawnError.message };
-    const portInfo = readDevToolsPort();
-    if (portInfo) {
-      const ws = await resolveBrowserWsUrl(portInfo);
-      if (ws) {
-        try {
-          await sendCdp(ws, 'Browser.getVersion', {}, 2000);
-          return { ok: true, userDataDir: ud };
-        } catch (_) { /* 端口可能仍在启动，继续等待 */ }
+    if (exitedEarly || !childAlive(child)) {
+      if (Date.now() - (deadline - 8000) > 1200) {
+        return { ok: false, error: '专用登录窗口启动失败（浏览器提前退出）' };
       }
+    } else if (Date.now() - (deadline - 8000) >= 1200) {
+      return { ok: true, userDataDir: ud };
     }
-    await sleep(200);
+    await sleep(120);
   }
-  return { ok: false, error: '等待专用浏览器窗口启动超时' };
+  return childAlive(loginChild) ? { ok: true, userDataDir: ud } : { ok: false, error: '等待专用浏览器窗口启动超时' };
 }
 
 async function probeBrowserGone() {
@@ -260,8 +279,20 @@ async function waitForBrowserExit(timeoutMs = 4000) {
   return false;
 }
 
-// 等待用户关闭专用登录窗口（关闭全部页面或浏览器退出）
-async function waitForLoginWindowClose({ timeoutMs = LOGIN_WAIT_TIMEOUT, pollMs = 1000, signal } = {}) {
+// 等待用户关闭专用登录窗口：优先跟踪 openLoginWindow 启动的浏览器进程
+// （可见登录窗口不带远程调试端口，通过进程退出判断关闭）；无进程句柄时保留旧的 CDP 轮询兜底。
+async function waitForLoginWindowClose({ timeoutMs = LOGIN_WAIT_TIMEOUT, pollMs = 500, signal, child } = {}) {
+  const tracked = child || loginChild;
+  if (tracked) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (signal && signal.aborted) return 'aborted';
+      const stillTracked = child ? childAlive(tracked) : (loginChild === tracked && childAlive(tracked));
+      if (!stillTracked) return 'closed';
+      if (Date.now() >= deadline) return 'timeout';
+      await sleep(Math.min(pollMs, 400));
+    }
+  }
   const ud = getLoginUserDataDir();
   if (!ud) return 'closed';
   const deadline = Date.now() + timeoutMs;
@@ -296,31 +327,45 @@ async function waitForLoginWindowClose({ timeoutMs = LOGIN_WAIT_TIMEOUT, pollMs 
   }
 }
 
-// 登录窗口关闭后读取 Cookie：窗口仍在后台时先从内存取并关闭浏览器；已退出则用无界面实例读取
+// 专用登录窗口关闭后读取 Cookie：
+// 窗口不带调试端口，直接启动同 profile 的无界面实例，由浏览器自身解密并通过 CDP 返回明文 Cookie。
+// 刚关闭时 Cookie 可能仍在写盘/进程残留，做少量延迟重试。
 async function finishLoginSession() {
-  let cookies = null;
-  const ws = await resolveBrowserWsUrl(readDevToolsPort());
-  if (ws) {
-    try { cookies = await fetchCookiesViaCdp(ws, 4000); } catch (_) { cookies = null; }
-    try { await sendCdp(ws, 'Browser.close', {}, 1500); } catch (_) { /* 浏览器关闭会断开连接，属正常 */ }
-    await waitForBrowserExit(4000);
-    removePortFile();
-  }
-  if (!Array.isArray(cookies)) {
-    await sleep(350);
-    cookies = await readHeadlessCookies();
-  }
-  if (!Array.isArray(cookies) || !cookies.length) return { ok: false, cookies: [] };
-  await sleep(150);
-  rememberCookies(cookies);
-  return { ok: true, cookies };
+  if (loginFinishPromise) return loginFinishPromise;
+  loginFinishPromise = (async () => {
+    let cookies = null;
+    const ws = await resolveBrowserWsUrl(readDevToolsPort());
+    if (ws) {
+      try { cookies = await fetchCookiesViaCdp(ws, 4000); } catch (_) { cookies = null; }
+      try { await sendCdp(ws, 'Browser.close', {}, 1500); } catch (_) { /* 浏览器关闭会断开连接，属正常 */ }
+      await waitForBrowserExit(4000);
+      removePortFile();
+    }
+    if (!Array.isArray(cookies) || !cookies.length) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await sleep(attempt === 0 ? 800 : 900);
+        cookies = await readHeadlessCookies({ timeoutMs: LOGIN_DB_TIMEOUT + attempt * 4000 });
+        if (Array.isArray(cookies) && cookies.length) break;
+      }
+    }
+    if (!Array.isArray(cookies) || !cookies.length) return { ok: false, cookies: [] };
+    rememberCookies(cookies);
+    return { ok: true, cookies };
+  })().finally(() => { loginFinishPromise = null; });
+  return loginFinishPromise;
 }
 
 async function closeLoginBrowser() {
+  if (loginChild) {
+    const child = loginChild;
+    loginChild = null;
+    try { await stopBrowser(child, 3000); } catch (_) { /* ignore */ }
+  }
   const ws = await resolveBrowserWsUrl(readDevToolsPort());
-  if (!ws) return false;
-  try { await sendCdp(ws, 'Browser.close', {}, 1500); } catch (_) { /* ignore */ }
-  await waitForBrowserExit(3000);
+  if (ws) {
+    try { await sendCdp(ws, 'Browser.close', {}, 1500); } catch (_) { /* ignore */ }
+    await waitForBrowserExit(3000);
+  }
   return true;
 }
 
@@ -392,6 +437,7 @@ module.exports = {
   createLoginCookieFile,
   readLoginCookies,
   openLoginWindow,
+  loginWindowArgs,
   waitForLoginWindowClose,
   finishLoginSession,
   closeLoginBrowser,

@@ -13,6 +13,7 @@ const { ToolManager } = require('./src/core/tools');
 const { analyzeUrl } = require('./src/core/ytdlp');
 const { browserLabel } = require('./src/core/browser');
 const loginBrowser = require('./src/core/login-browser');
+const cookieBridge = require('./src/core/cookie-bridge');
 const { Sniffer } = require('./src/sniffer');
 const { ensureDir, formatBytes } = require('./src/core/utils');
 const { MediaStore, isThumbKey, mimeForThumbFile } = require('./src/core/media-store');
@@ -229,6 +230,31 @@ function refreshTools() {
   return toolsRefresh;
 }
 
+// Cookie 桥接扩展：在用户日常浏览器中加载一次，扩展通过 127.0.0.1 把已登录 Cookie 同步给 OmniGrab
+function cookieBridgeGuideText(dir) {
+  const extDir = dir || cookieBridge.getStatus().extensionDir || '';
+  return [
+    '1. 在已登录 YouTube 等网站的 Edge 地址栏打开 edge://extensions（Chrome 打开 chrome://extensions），开启「开发人员模式 / 开发者模式」。',
+    `2. 点击「加载解压缩的扩展 / 加载已解压的扩展程序」，选择文件夹：\n   ${extDir}`,
+    '3. 安装完成后几秒内扩展会自动把该浏览器的 Cookie 同步给正在运行的 OmniGrab；也可点击工具栏的 OmniGrab Cookie Bridge 图标 →「立即同步」。',
+    '4. 回到 OmniGrab 点击「重新解析」或任务上的「重试」。无需关闭浏览器、无需重新登录，不受新版浏览器应用绑定加密影响。',
+  ].join('\n');
+}
+
+async function openCookieBridgeGuide(parent) {
+  const dir = cookieBridge.ensureExtension();
+  try { if (dir) await shell.openPath(dir); } catch (_) { /* ignore */ }
+  await dialog.showMessageBox(parent || mainWindow, {
+    type: 'info',
+    buttons: ['知道了'],
+    title: 'Cookie 桥接扩展（推荐）',
+    message: '读取正在运行的 Edge / Chrome 登录 Cookie（无需关闭浏览器或重新登录）',
+    detail: cookieBridgeGuideText(dir),
+    noLink: true,
+  });
+  return dir;
+}
+
 // 使用 OmniGrab 专用登录窗口完成一次登录并等待用户关闭窗口。
 // 独立 Edge 配置目录不受系统浏览器应用绑定加密/调试端口限制，读取 Cookie 稳定可靠。
 async function runDedicatedLogin({ url, parent, signal, stage = '解析' }) {
@@ -329,19 +355,24 @@ function bindManagerEvents() {
     const taskLabel = (task && (task.title || task.filename)) || '该任务';
     const choice = await dialog.showMessageBox(mainWindow, {
       type: 'warning',
-      buttons: ['打开专用登录窗口', '取消'],
+      buttons: ['使用 Cookie 桥接扩展（推荐）', '打开专用登录窗口', '取消'],
       defaultId: 0,
-      cancelId: 1,
+      cancelId: 2,
       title: '需要登录 Cookie',
       message: decryptCase
         ? `下载「${taskLabel}」需要登录 Cookie，但无法自动读取 ${browserName} 的 Cookie（新版浏览器应用绑定加密或安全限制）。`
         : (missingCase
           ? `下载「${taskLabel}」需要登录 Cookie，但当前读取到的 Cookie 中没有该站点的有效登录状态。`
-          : `下载「${taskLabel}」需要登录 Cookie，但无法自动读取 ${browserName} 的 Cookie（浏览器正在运行或读取受限）。`),
-      detail: `点击「打开专用登录窗口」后会弹出独立的 OmniGrab 浏览器窗口并打开该网站：请在其中登录一次，登录完成后关闭整个窗口，程序会自动继续下载。\n专用登录状态保存在 OmniGrab 数据目录，仅用于后续下载，不影响你日常使用的 ${browserName}。\n也可以在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
+          : `下载「${taskLabel}」需要登录 Cookie，但无法自动读取 ${browserName} 的 Cookie（浏览器正在运行占用了 Cookie 数据库，或读取受限）。`),
+      detail: `想直接使用你日常浏览器里已登录的 ${browserName}：点击「使用 Cookie 桥接扩展（推荐）」，按提示安装一次扩展即可从正在运行的浏览器同步登录 Cookie，无需关闭浏览器或重新登录，之后会自动使用。\n也可以点击「打开专用登录窗口」，在独立的 OmniGrab 浏览器窗口中登录一次并关闭窗口，程序会自动继续下载。\n两种方式都只把 Cookie 保存在本机，不影响你日常浏览器的数据。`,
       noLink: true,
     });
-    if (choice.response !== 0) return false;
+    if (choice.response === 0) {
+      log('INFO', `下载「${taskLabel}」需要登录 Cookie，引导使用 Cookie 桥接扩展`);
+      await openCookieBridgeGuide(mainWindow);
+      return false;
+    }
+    if (choice.response !== 1) return false;
     const loginRes = await runDedicatedLogin({ url, parent: mainWindow, stage: '下载', signal });
     if (!loginRes.ok) {
       if (loginRes.message) log('WARN', `下载「${taskLabel}」专用登录未完成：${loginRes.message}`);
@@ -505,16 +536,26 @@ function bindIpc() {
         }
         const choice = await dialog.showMessageBox(mainWindow, {
           type: 'warning',
-          buttons: ['打开专用登录窗口', '取消'],
+          buttons: ['使用 Cookie 桥接扩展（推荐）', '打开专用登录窗口', '取消'],
           defaultId: 0,
-          cancelId: 1,
+          cancelId: 2,
           title: '需要登录 Cookie',
           message: promptMessage,
-          detail: `点击「打开专用登录窗口」后会弹出独立的 OmniGrab 浏览器窗口并打开该网站：请在其中登录一次，登录完成后关闭整个窗口，程序会自动继续解析。\n专用登录状态保存在 OmniGrab 数据目录，仅用于后续下载，不会影响你日常使用的 ${browserName}。\n也可以在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
+          detail: `推荐：点击「使用 Cookie 桥接扩展」，按提示在已登录的 ${browserName} 中安装一次扩展，即可从正在运行的浏览器直接同步登录 Cookie（无需关闭浏览器、无需重新登录，不受新版浏览器应用绑定加密影响）。\n也可以点击「打开专用登录窗口」，在弹出的独立 OmniGrab 浏览器窗口中登录一次并关闭窗口，程序会自动继续解析。\nCookie 只保存在本机。`,
           noLink: true,
         });
         if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
-        if (choice.response !== 0) throw err;
+        if (choice.response === 0) {
+          log('INFO', `解析 ${url} 需要登录 Cookie，引导使用 Cookie 桥接扩展`);
+          await openCookieBridgeGuide(mainWindow);
+          if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
+          err.message = `该内容需要登录 Cookie：请用 Cookie 桥接扩展在已登录的 ${browserName} 中同步，然后点击「重新解析」`;
+          err.hint = '在「设置 → 网络与 Cookie」可再次打开 Cookie 桥接扩展文件夹与安装步骤；也可改用浏览器插件导出的 cookies.txt';
+          err.code = '';
+          err.friendly = { message: err.message, hint: err.hint, retryable: false, raw: err.raw || '' };
+          throw err;
+        }
+        if (choice.response !== 1) throw err;
         log('WARN', `解析 ${url} 需要登录 Cookie，无法自动读取 ${browserName}，打开 OmniGrab 专用登录窗口`);
         const loginRes = await runDedicatedLogin({ url, parent: mainWindow, signal: ac.signal, stage: '解析' });
         if (seq !== analyzeSeq || ac.signal.aborted || loginRes.aborted) {
@@ -550,9 +591,9 @@ function bindIpc() {
           : `解析 ${url} 时浏览器 Cookie 不可用（占用或读取受限），已跳过浏览器 Cookie 重试`);
       }
       if (data.cookieExtracted) {
-        log('INFO', data.cookieProvider === 'login'
-          ? `解析 ${url} 时已读取 OmniGrab 专用登录窗口的登录 Cookie`
-          : `解析 ${url} 时已读取浏览器登录 Cookie（句柄副本或浏览器临时实例）`);
+        if (data.cookieProvider === 'bridge') log('INFO', `解析 ${url} 时已使用 Cookie 桥接扩展同步的登录 Cookie`);
+        else if (data.cookieProvider === 'login') log('INFO', `解析 ${url} 时已读取 OmniGrab 专用登录窗口的登录 Cookie`);
+        else log('INFO', `解析 ${url} 时已读取浏览器登录 Cookie（句柄副本或浏览器临时实例）`);
       }
       if (data.proxyBypassed) log('WARN', `解析 ${url} 时经代理失败，已自动改为直连重试`);
       log('INFO', `解析成功：${data.title}（${data.isPlaylist ? `${data.entryCount} 项列表` : `${data.maxHeight || '?'}P`}）`);
@@ -630,6 +671,15 @@ function bindIpc() {
       filters,
     });
     return result.canceled ? null : result.filePaths[0];
+  });
+
+  ipcMain.handle('cookie-bridge:status', () => cookieBridge.getStatus());
+
+  ipcMain.handle('cookie-bridge:open-dir', async () => {
+    const dir = cookieBridge.ensureExtension();
+    if (!dir) return { ok: false, error: '未配置数据目录' };
+    const error = await shell.openPath(dir);
+    return error ? { ok: false, error } : { ok: true, dir };
   });
 
   ipcMain.handle('shell:openPath', async (_event, target) => {
@@ -799,6 +849,17 @@ if (!app.requestSingleInstanceLock()) {
     ensureDir(defaultDir);
     store = new Store(app.getPath('userData'), defaultDir);
     loginBrowser.configureLoginBrowser(app.getPath('userData'));
+    cookieBridge.configureCookieBridge(app.getPath('userData'));
+    cookieBridge.ensureExtension();
+    try {
+      const bridgeStatus = await cookieBridge.start({
+        onUpdate: (status) => send('cookie-bridge-status', status),
+      });
+      if (bridgeStatus.running) log('INFO', `Cookie 桥接扩展端口已就绪：127.0.0.1:${bridgeStatus.port}`);
+      else log('WARN', 'Cookie 桥接扩展本地端口启动失败（不影响其他 Cookie 方式）');
+    } catch (err) {
+      log('WARN', `Cookie 桥接扩展启动失败：${err.message}`);
+    }
     applyProxy(store.settings.proxyUrl);
     tools = new ToolManager({
       appRoot: __dirname,
@@ -849,6 +910,7 @@ if (!app.requestSingleInstanceLock()) {
     if (analyzeAbort) { try { analyzeAbort.abort(); } catch (_) { /* ignore */ } analyzeAbort = null; }
     if (manager) { try { manager.shutdown(); } catch (_) { /* ignore */ } }
     if (sniffer) { try { sniffer.close(); } catch (_) { /* ignore */ } }
+    try { cookieBridge.stop(); } catch (_) { /* ignore */ }
     try { loginBrowser.closeLoginBrowser(); } catch (_) { /* ignore */ }
   });
 

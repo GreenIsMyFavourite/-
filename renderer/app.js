@@ -1541,6 +1541,55 @@ function updateCookieRows() {
   $('#cookieBrowserRow').classList.toggle('hidden', mode !== 'browser');
 }
 
+function cookieBridgeBrowserLabel(browser) {
+  const names = { edge: 'Microsoft Edge', chrome: 'Google Chrome', chromium: 'Chromium', brave: 'Brave', opera: 'Opera', vivaldi: 'Vivaldi', firefox: 'Firefox' };
+  return names[String(browser || '').toLowerCase()] || String(browser || '浏览器');
+}
+
+function renderCookieBridgeStatus(status) {
+  if (status) state.cookieBridgeStatus = status;
+  const current = state.cookieBridgeStatus || {};
+  const el = $('#cookieBridgeStatus');
+  if (!el) return;
+  if (!current.running) {
+    el.textContent = '本地桥接服务未启动（不影响其他 Cookie 方式）';
+    el.className = 'hint-inline warn';
+    return;
+  }
+  const snaps = Array.isArray(current.snapshots) ? current.snapshots : [];
+  if (!snaps.length) {
+    el.textContent = '尚未同步：点击「复制安装步骤」，在已登录的 Edge / Chrome 中加载一次扩展即可';
+    el.className = 'hint-inline warn';
+    return;
+  }
+  const text = snaps.slice(0, 3).map((item) => {
+    const time = item.updatedAt ? new Date(item.updatedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+    return `${cookieBridgeBrowserLabel(item.browser)} ${Number(item.count) || 0} 条${time ? ` · ${time}` : ''}`;
+  }).join('；');
+  el.textContent = `已同步：${text}`;
+  el.className = 'hint-inline ok';
+}
+
+async function refreshCookieBridgeStatus() {
+  try {
+    renderCookieBridgeStatus(await bridge.getCookieBridgeStatus());
+  } catch (_) { /* ignore */ }
+}
+
+function cookieBridgeStepsText() {
+  const status = state.cookieBridgeStatus || {};
+  const dir = status.extensionDir || '';
+  return [
+    'OmniGrab Cookie 桥接扩展安装步骤（只需一次）：',
+    '1. 在已登录 YouTube 等网站的 Edge 地址栏打开 edge://extensions（Chrome 打开 chrome://extensions），开启「开发人员模式 / 开发者模式」。',
+    '2. 点击「加载解压缩的扩展 / 加载已解压的扩展程序」，选择文件夹：',
+    `   ${dir || '（可在「设置 → 网络与 Cookie」点击「打开扩展文件夹」查看）'}`,
+    '3. 安装后几秒内扩展会自动把该浏览器的 Cookie 同步给正在运行的 OmniGrab；也可点击工具栏的 OmniGrab Cookie Bridge 图标查看状态或点「立即同步」。',
+    '4. 回到 OmniGrab 点击「重新解析」或任务「重试」即可；无需关闭浏览器、无需重新登录。',
+    'Cookie 只通过本机 127.0.0.1 传输给 OmniGrab，不上传网络。',
+  ].join('\n');
+}
+
 function setThemeSegActive(theme) {
   $$('#themeSeg button').forEach((btn) => btn.classList.toggle('active', btn.dataset.themeValue === theme));
 }
@@ -1692,6 +1741,24 @@ function bindSettingsEvents() {
   $('#browseCookieFile').addEventListener('click', async () => {
     const file = await bridge.chooseFile('cookie');
     if (file) $('#settingCookieFile').value = file;
+  });
+  $('#openCookieBridgeDir').addEventListener('click', async () => {
+    try {
+      const res = await bridge.openCookieBridgeDir();
+      if (res && res.ok) toast('已打开 Cookie 桥接扩展文件夹', 'success');
+      else toast(`打开失败：${(res && res.error) || '未知错误'}`, true);
+    } catch (err) {
+      toast(`打开失败：${errText(err)}`, true);
+    }
+  });
+  $('#copyCookieBridgeSteps').addEventListener('click', async () => {
+    if (!state.cookieBridgeStatus) await refreshCookieBridgeStatus();
+    try {
+      await bridge.copyText(cookieBridgeStepsText());
+      toast('已复制安装步骤（含扩展文件夹路径）', 'success');
+    } catch (err) {
+      toast(`复制失败：${errText(err)}`, true);
+    }
   });
   $('#saveSettingsBtn').addEventListener('click', saveSettings);
   $('#settingsSearch').addEventListener('input', (event) => {
@@ -2205,6 +2272,7 @@ function bindBridgeEvents() {
   });
   bridge.on('sniff:state', (snapshot) => applySniffState(snapshot));
   bridge.on('sniff:focus-page', () => switchPage('sniff'));
+  bridge.on('cookie-bridge-status', (status) => renderCookieBridgeStatus(status));
 }
 
 function bindGlobalEvents() {
@@ -2293,6 +2361,7 @@ async function init() {
   renderHomeResult();
   renderNavBadge();
   renderSniff();
+  refreshCookieBridgeStatus();
   setInterval(() => {
     if (document.hidden) return;
     if (state.page === 'downloads' || state.page === 'history') refreshMissing();

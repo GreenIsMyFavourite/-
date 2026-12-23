@@ -772,8 +772,8 @@ class DownloadManager extends EventEmitter {
             attempt -= 1;
             this.emitEvent('status', task);
             this.emit('log', cookieDecrypt
-              ? `任务 ${task.id} 无法解密浏览器 Cookie，已自动改为不带 Cookie 重试；如需登录态请改用导出的 cookies.txt：${task.filename || task.title || ''}`
-              : `任务 ${task.id} 浏览器 Cookie 数据库被占用，已自动改为不带 Cookie 重试；如需登录态请退出浏览器或改用 Cookie 文件：${task.filename || task.title || ''}`, { toast: false });
+              ? `任务 ${task.id} 无法解密浏览器 Cookie，已自动改为不带 Cookie 重试；如需登录态请安装 Cookie 桥接扩展或改用导出的 cookies.txt：${task.filename || task.title || ''}`
+              : `任务 ${task.id} 浏览器 Cookie 数据库被占用，已自动改为不带 Cookie 重试；如需登录态请安装 Cookie 桥接扩展或改用 Cookie 文件：${task.filename || task.title || ''}`, { toast: false });
             await sleep(300);
             continue;
           }
@@ -830,12 +830,12 @@ class DownloadManager extends EventEmitter {
           }
           const guidance = cookieNeedsLogin
             ? (task._cookiePromptTried
-              ? '需要登录 Cookie，但未能完成专用登录窗口登录：请点击任务上的「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
+              ? '需要登录 Cookie，但未能完成登录：请点击任务上的「重试」，在提示中使用「Cookie 桥接扩展」（推荐，从正在运行的浏览器同步登录状态）或打开「专用登录窗口」登录一次，也可改用「设置 → 网络 → Cookie」的 cookies.txt'
               : (task._noCookie
                 ? (task._cookieSkipReason === 'decrypt'
-                  ? '需要登录 Cookie，但无法自动读取浏览器 Cookie（新版浏览器应用绑定加密或安全限制）：请点击「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
-                  : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库，无法自动读取：请点击「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt')
-                : '需要登录 Cookie，但当前 Cookie 中没有该站点的登录状态：请点击「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'))
+                  ? '需要登录 Cookie，但无法自动读取浏览器 Cookie（新版浏览器应用绑定加密或安全限制）：请点击「重试」，在提示中使用「Cookie 桥接扩展」从正在运行的浏览器同步（推荐），或打开「专用登录窗口」登录一次'
+                  : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库，无法自动读取：请点击「重试」，在提示中使用「Cookie 桥接扩展」从正在运行的浏览器同步（推荐），或打开「专用登录窗口」登录一次')
+                : '需要登录 Cookie，但当前 Cookie 中没有该站点的登录状态：请点击「重试」，在提示中使用「Cookie 桥接扩展」同步已登录浏览器的 Cookie（推荐），或打开「专用登录窗口」登录一次'))
             : '';
           task.error = clampErrorRaw(cookieNeedsLogin ? guidance : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
           if (cookieNeedsLogin) finalErrorText = task.error;

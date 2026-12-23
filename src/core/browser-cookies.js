@@ -313,12 +313,28 @@ async function createBrowserCookieFile(settings, options = {}) {
 }
 
 // 统一准备浏览器登录态：
-// 1) 优先使用 OmniGrab 专用登录窗口保存的 Cookie（独立配置目录，100% 可读，不受系统 Edge/Chrome 限制）；
-// 2) 否则尝试系统浏览器：应用绑定加密时走临时实例导出 / 句柄复制 profile；
+// 1) Cookie 桥接扩展快照：从正在运行的日常浏览器直接同步（浏览器自己解密，无需关闭/重登，不受 v20 限制）；
+// 2) OmniGrab 专用登录窗口保存的 Cookie（独立配置目录，不受系统 Edge/Chrome 限制）；
+// 3) 系统浏览器旧路径：应用绑定加密时走临时实例导出 / 句柄复制 profile；
 // 返回 { kind: 'file' | 'profile', cookieFile?, profilePath?, cleanup, provider } 或 null。
 async function prepareCookieSource(settings, options = {}) {
   if (process.platform !== 'win32') return null;
-  // OmniGrab 专用登录窗口：存在已登录 Cookie 时始终优先，避免依赖系统浏览器安全限制与占用状态
+  // Cookie 桥接扩展：浏览器运行中也能拿到登录 Cookie（最可靠）
+  try {
+    // eslint-disable-next-line global-require
+    const cookieBridge = require('./cookie-bridge');
+    const bridgeFile = await cookieBridge.createBridgeCookieFile(settings && settings.cookieBrowser).catch(() => null);
+    if (bridgeFile) {
+      return {
+        kind: 'file',
+        cookieFile: bridgeFile.file,
+        cleanup: bridgeFile.cleanup,
+        provider: 'bridge',
+        bridgeBrowser: bridgeFile.browser,
+      };
+    }
+  } catch (_) { /* 桥接不可用时继续尝试其他来源 */ }
+  // OmniGrab 专用登录窗口：存在已登录 Cookie 时优先，避免依赖系统浏览器安全限制与占用状态
   try {
     // 延迟加载，避免与 login-browser 循环依赖
     // eslint-disable-next-line global-require

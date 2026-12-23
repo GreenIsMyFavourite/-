@@ -20,7 +20,7 @@
 | 下载历史 | 自动保存已完成记录（上限 500 条）；搜索、按站点筛选；缩略图展示与右键复制链接；本地文件被删除后条目置灰并标注；重新下载（沿用当时的请求参数）、打开文件 / 目录、删除单条、清空；导出 CSV（带 BOM，Excel 可直接打开）/ JSON |
 | 剪贴板监控 | 打开窗口时自动识别剪贴板里的链接，在底部提示条一键解析（可在设置关闭） |
 | 工具管理 | 自动检测 yt-dlp / FFmpeg / Deno（自定义路径 → 应用数据目录 → 应用内置 → 项目内置 → 系统 PATH）；支持路径测试与 yt-dlp 一键安装 / 更新（官方 release 下载到应用数据目录）；支持 yt-dlp 第三方提取器插件目录 |
-| 网络与 Cookie | 代理（HTTP / SOCKS5）、Cookie 文件（Netscape 格式）或读取浏览器 Cookie（Edge / Chrome / Firefox / Brave 等），可对单条任务覆盖；新版 Edge / Chrome 启用应用绑定加密（Cookie 以 `v20` 开头）或安全策略限制时，主路径是弹出 **OmniGrab 专用登录窗口**（独立 profile，仅需登录一次，不影响日常浏览器），由浏览器自身解密并通过 DevTools 协议导出 Cookie 给 yt-dlp；同时保留旧版浏览器自动读取（句柄复制 / 临时无界面实例）作为兼容兜底；未指定配置名时自动识别最近使用的配置；支持全局与单条任务的 Referer / User-Agent 覆盖（内置下载器与 yt-dlp 共用） |
+| 网络与 Cookie | 代理（HTTP / SOCKS5）、Cookie 文件（Netscape 格式）或读取浏览器 Cookie（Edge / Chrome / Firefox / Brave 等），可对单条任务覆盖；新版 Edge / Chrome 启用了应用绑定加密（`v20`）且浏览器正在运行占用 Cookie 数据库、外部无法解密时，推荐安装一次 **Cookie 桥接扩展**（通过本机 127.0.0.1 把已登录浏览器自己的 `chrome.cookies` 明文同步给 OmniGrab，无需关闭浏览器/重新登录，适用于任意 Chromium 版本）；也可使用**专用登录窗口**（独立 profile，可见窗口不带调试端口避免 Google 登录拦截）；旧版浏览器自动读取（句柄复制 / 临时无界面实例）保留为兜底；未指定配置名时自动识别最近使用的配置；支持全局与单条任务的 Referer / User-Agent 覆盖（内置下载器与 yt-dlp 共用） |
 | 直链与批量 | 弹窗中手动选择类型：HTTP 直链（原生多线程分片下载）、HLS (m3u8)、DASH (mpd)、yt-dlp 站点 / 通用；支持一次粘贴多个链接或指定 `urls.txt`（yt-dlp `-a`）批量添加 |
 | 网页嗅探 | 内置浏览窗口（独立持久会话）+ 网络请求监听：自动抓取页面实际加载的 `.m3u8` / `.mpd` / `.mp4` / `.webm` / `.flv` / 音频直链以及按 `Content-Type` 识别的无扩展名媒体流；列表实时展示类型、大小、来源页面与 Referer，自动带上当前页面的 Referer / User-Agent / Cookie 交给内置 HTTP / HLS / DASH 下载器；在页面内跳转到其他网页或单页应用切换路由时自动清空上一页面的条目与在途响应，列表只显示当前页面的嗅探结果（仅 `#hash` 变化不清空）；支持按类型筛选、单条或勾选批量下载、复制链接、移除 / 清空 |
 | 其他 | 全局限速、失败自动重试、超时设置、完成 / 失败系统通知、运行日志、深浅色主题、设置项搜索 |
@@ -92,7 +92,7 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
 ## 站点与清晰度说明
 
 - 支持范围取决于 yt-dlp 的站点支持列表（`yt-dlp --list-extractors` 可查看全部）。未专门适配的网站，yt-dlp 的通用提取器也会尝试识别页面中的媒体资源。
-- 部分清晰度（如 1080P 以上、会员画质）以及 YouTube 等站点需要登录：在「设置 → 网络与 Cookie」选择 Cookie 文件或从浏览器读取 Cookie；新版浏览器限制无法自动读取时会弹出 OmniGrab 专用登录窗口，登录一次后自动复用；Cookie 仅用于你自己的合法登录会话。
+- 部分清晰度（如 1080P 以上、会员画质）以及 YouTube 等站点需要登录：在「设置 → 网络与 Cookie」选择 Cookie 文件或从浏览器读取 Cookie；新版浏览器运行中无法读取时，可安装一次 Cookie 桥接扩展从已登录浏览器直接同步，或使用专用登录窗口登录一次后自动复用；Cookie 仅用于你自己的合法登录会话。
 - 1080P 及以上的分离音视频会由 FFmpeg 自动合并为 MP4 / MKV；「预估体积」为视频流 + 最佳音轨的估算值（部分站点不提供精确大小，会显示「约」或「体积未知」）。
 - 直播、DRM 加密内容、付费墙内容不在支持范围内。
 
@@ -119,18 +119,24 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
   - Cookie 文件：Netscape 格式 `cookies.txt`，传给 `--cookies`
   - 从浏览器自动读取：选择浏览器与配置名称，传给 `--cookies-from-browser`
 - 单条任务可在首页「Cookie」下拉中覆盖全局设置。
-- **OmniGrab 专用登录窗口（新版浏览器推荐主路径）**：
-  - 为什么需要：Chrome / Edge 127+ 启用了应用绑定加密（Cookie 以 `v20` 开头，密钥绑定浏览器自身），新版 Edge 还会限制外部实例加载扩展或使用默认配置目录的远程调试端口；因此从用户日常浏览器的配置目录硬读 Cookie 越来越不可靠。而像 B 站公开视频本身无需 Cookie 即可解析，YouTube 等在数据中心/代理 IP 下会返回 `Sign in to confirm you're not a bot`，必须携带真实登录 Cookie 才能通过。
-  - 怎么做：解析或下载阶段遇到需要登录且无法读取有效 Cookie 时，OmniGrab 会弹窗提示「打开专用登录窗口」。确认后会打开一个独立的 Edge / Chrome 窗口（独立 profile，保存在 `%APPDATA%\OmniGrab\login-browser` 或便携 `data` 目录下，不读取也不修改你日常浏览器的数据）。在这个窗口里登录一次目标站点（如 YouTube / B 站），然后**关闭整个窗口**；OmniGrab 会立即通过 DevTools 协议读取登录 Cookie（写入临时 `cookies.txt` 交给 yt-dlp，用完即删）并自动重新解析 / 重试下载。
-  - 之后解析与下载会**优先复用**该专用登录窗口的 Cookie（内存缓存 30 分钟，持久登录态保存在专用 profile 中），无需每次打开。窗口关闭后若尚未识别到站点登录 Cookie（例如未完成登录就关闭），会再次询问是重新打开登录还是继续不带 Cookie。
-  - 等待登录期间取消 / 暂停任务会立即中断等待，不会错误地继续下载。
-- 兼容兜底（未启用专用登录时，或旧版浏览器）：
-  - 浏览器运行时（Edge / Chrome / Brave / Chromium / Vivaldi）会独占锁定 Cookie 数据库（yt-dlp 报 `Could not copy Chrome cookie database`）：解析与下载阶段检测到数据库被占用时，会通过内核句柄复制（`NtQuerySystemInformation` → `DuplicateHandle` → `ReadFile`，普通用户权限）读取浏览器进程已打开的 Cookies 文件，连同 `Local State` 写入临时 profile 交给 yt-dlp，解析/下载结束后立即删除（启动时也会清理异常退出遗留超过 1 小时的临时副本）。
-  - 新版 Chrome（`v20` 应用绑定加密）：把 Cookies 数据库与 `Local State` 复制到临时目录，用同一浏览器可执行文件以无界面模式（`--headless=new` + 临时 `--user-data-dir`）启动临时实例，通过 DevTools 协议 `Storage.getCookies` 读取明文 Cookie。
-  - 新版 Edge：新版 Edge 会把复制到其他配置目录的 `v20` 认证 Cookie 丢弃，因此仅在 Edge 未运行时尝试以真实配置目录启动临时无界面实例并加载导出扩展；失败会进入 60 秒冷却并回退到专用登录窗口提示，不再反复打扰。临时目录在结束后删除（启动清理会回收 `omnigrab-cdp-*` / `omnigrab-edge-*` / `omnigrab-ck-*`）。
+- **Cookie 桥接扩展（推荐主路径：直接读取正在运行、已登录的日常浏览器）**：
+  - 为什么需要：Chrome / Edge 127+ 启用应用绑定加密（Cookie 以 `v20` 开头，密钥绑定浏览器进程身份），新版 Edge 运行期间还会独占锁定 `Network/Cookies` 数据库，外部程序即使复制数据库也解不开 `v20` 密文；因此“从磁盘硬读运行中浏览器 Cookie”在任何版本上都不可能 100% 稳定。而 B 站公开视频本身无需 Cookie 即可解析，YouTube 等在数据中心/代理 IP 下会返回 `Sign in to confirm you're not a bot`，必须携带真实登录 Cookie 才能通过。
+  - 怎么做：在「设置 → 网络与 Cookie → Cookie 桥接扩展」点击「复制安装步骤」或「打开扩展文件夹」，在已登录目标网站的 Edge（`edge://extensions`）或 Chrome（`chrome://extensions`）中开启开发人员模式并「加载解压缩的扩展」，选择 OmniGrab 自动生成的文件夹（默认 `%APPDATA%\OmniGrab\cookie-bridge-extension` 或便携 `data\cookie-bridge-extension`）。**只需安装一次**。
+  - 工作原理：扩展使用浏览器自身的 `chrome.cookies.getAll`（浏览器已授权的官方接口，包含 HttpOnly，由浏览器自己解密），在安装、浏览器启动、Cookie 变化及每 20 分钟通过本机 `127.0.0.1:47831-47835`（随机令牌校验）把 Cookie 同步给 OmniGrab，OmniGrab 保存快照并生成临时 `cookies.txt` 交给 yt-dlp。**不需要关闭浏览器、不需要重新登录、不受浏览器版本与 `v20` 应用绑定加密影响**，适用于 Edge / Chrome / Brave / Chromium / Opera / Vivaldi 等任意 Chromium 版本。Cookie 只在本机回环传输，不上传网络。
+  - 安装后扩展会自动同步（也可点击工具栏的 OmniGrab Cookie Bridge 图标查看状态或点「立即同步」）；OmniGrab 的设置页会显示各浏览器最近同步时间与条数。同步过的快照优先于其他 Cookie 来源（文件生成后立即删除）。
+  - 若配置文件切换为其他浏览器，也会自动回退使用最近的 Chromium 系桥接快照。
+- **OmniGrab 专用登录窗口（无扩展时的稳定备选）**：
+  - 解析或下载阶段遇到需要登录且无法读取有效 Cookie 时，弹窗可直接选择「打开专用登录窗口」。会打开一个独立的 Edge / Chrome 窗口（独立 profile `login-browser/`，不读取也不修改日常浏览器）；在该窗口登录目标站点后**关闭整个窗口**，OmniGrab 会用同一 profile 的无界面实例读取 Cookie（浏览器自身解密，写入临时 `cookies.txt` 给 yt-dlp，用完即删）并自动重新解析 / 重试下载。
+  - **可见登录窗口故意不启用任何远程调试端口或自动化开关**（此前带 `--remote-debugging-port` 会被 Google 登录页判定为「此浏览器或应用可能不安全」而拒绝登录）；登录完成后才由无界面实例经 DevTools 协议读取 Cookie，避免触发登录拦截。
+  - 之后解析与下载会优先复用该专用登录 Cookie（内存缓存 30 分钟，持久登录态保存在专用 profile 中）。窗口关闭后若尚未识别到站点登录 Cookie，会再次询问是否重新打开登录。
+  - 等待登录期间取消 / 暂停任务会立即中断等待，不会继续下载；退出应用时会关闭残留的登录窗口。
+- 兼容兜底（未安装桥接扩展且未使用专用登录时）：
+  - 浏览器运行时（Edge / Chrome / Brave / Chromium / Vivaldi）会独占锁定 Cookie 数据库：旧版（未启用应用绑定加密）浏览器通过内核句柄复制（`NtQuerySystemInformation` → `DuplicateHandle` → `ReadFile`，普通用户权限）读取被占用的 `Cookies`，连同 `Local State` 写入临时 profile 交给 yt-dlp，解析/下载结束后立即删除（启动时清理异常退出遗留超过 1 小时的临时副本）。
+  - 新版 Chrome（`v20` 应用绑定加密）：把 `Cookies` 与 `Local State` 复制到临时目录，用同一浏览器可执行文件以无界面模式（`--headless=new` + 临时 `--user-data-dir`）启动临时实例，通过 DevTools 协议 `Storage.getCookies` 读取明文 Cookie。
+  - 新版 Edge：Edge 会把复制到其他配置目录的 `v20` 认证 Cookie 丢弃，因此仅在 Edge 未运行时尝试以真实配置目录启动临时无界面实例并加载导出扩展；失败进入 60 秒冷却并回退到桥接扩展 / 专用登录提示，不再反复卡住。临时目录结束后删除（启动清理会回收 `omnigrab-cdp-*` / `omnigrab-edge-*` / `omnigrab-ck-*`）。
   - 配置名称留空时自动读取 `Local State` 的 `last_used` 配置，其次选择 Cookies 最近更新的配置，避免多配置环境读错 `Default`。
-  - 若读到的是旧 Cookie 或访客 Cookie（未在对应站点登录，或 Cookie 中没有站点登录态），仍会提示需要登录并引导打开专用登录窗口；也可改用浏览器插件导出的 `cookies.txt`（「设置 → 网络与 Cookie → Cookie 文件」，最稳定、完全可控）。
-  - 以上方式均不修改用户正常浏览器的配置与登录态。
+  - 若读到的是旧 Cookie 或访客 Cookie（未在对应站点登录），仍会提示需要登录并引导使用 Cookie 桥接扩展或专用登录窗口；也可改用浏览器插件导出的 `cookies.txt`（「设置 → 网络与 Cookie → Cookie 文件」）。
+  - 以上方式均不修改用户正常浏览器的配置与登录态，也不会向浏览器进程注入代码。
 
 ## 扩展支持：yt-dlp 未覆盖的站点
 
@@ -206,6 +212,8 @@ yt-dlp-plugins/   默认的 yt-dlp 插件目录（可在设置中修改或清空
 logs/             运行日志 omnigrab-YYYY-MM-DD.log（单文件上限 2 MB，超出轮转为 .log.1；保留 14 天）
 Partitions/sniffer/  网页嗅探窗口的独立会话数据（Cookie、缓存与登录态）
 login-browser/     OmniGrab 专用登录窗口的独立浏览器 profile（登录 Cookie 与站点登录态，不影响日常浏览器）
+cookie-bridge/     Cookie 桥接扩展同步的 Cookie 快照（snapshots/<浏览器>.json）与本地校验令牌（不随压缩包分发）
+cookie-bridge-extension/  自动生成的 Cookie 桥接扩展文件（加载到日常 Edge / Chrome 中使用）
 ```
 
 界面上的 Toast 只是临时提示，完整错误原因以日志为准；也可在首页或设置页点击「查看运行日志」。
@@ -223,7 +231,7 @@ login-browser/     OmniGrab 专用登录窗口的独立浏览器 profile（登�
 ## 测试与打包
 
 ```bash
-npm test                  # 嗅探命名 / 跳转刷新回归测试 + 页面标题提取测试 + 工具 / 缩略图与缺失检测单元测试 + Cookie 回退（含应用绑定加密识别 / Netscape 导出）测试 + 句柄读取与配置识别单元测试 + 下载阶段登录弹窗测试 + 专用登录窗口 Cookie 识别与导出测试 + yt-dlp 健壮性测试（中文 UTF-8 / 代理回退直连）+ 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录 + 缩略图缓存）
+npm test                  # 嗅探命名 / 跳转刷新回归测试 + 页面标题提取测试 + 工具 / 缩略图与缺失检测单元测试 + Cookie 回退（含应用绑定加密识别 / Netscape 导出）测试 + 句柄读取与配置识别单元测试 + Cookie 桥接扩展服务/快照测试 + 下载阶段登录弹窗测试 + 专用登录窗口（无调试端口参数 / Cookie 识别与导出 / 进程关闭检测）测试 + yt-dlp 健壮性测试（中文 UTF-8 / 代理回退直连）+ 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录 + 缩略图缓存）
 node test/smoke-test.js
 npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（256px 为 PNG 帧，更小尺寸为 BMP 帧，确保 exe 与窗口图标被 Windows 正确识别；纯 Node 实现，无额外依赖）
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe
@@ -250,9 +258,10 @@ src/core/tools.js              工具检测（yt-dlp / ffmpeg / deno）与 yt-dl
 src/core/errors.js             yt-dlp 错误 → 中文友好提示
 src/core/browser.js            浏览器进程识别与经确认后的关闭（释放被占用的 Cookie 数据库）
 src/core/locked-cookie.js      句柄复制读取运行中浏览器被锁定的 Cookies 数据库（koffi FFI，无需关闭浏览器）
-src/core/browser-cookies.js    浏览器 Cookie 来源调度（专用登录窗口优先；应用绑定加密下 Chrome 临时实例 + DevTools；Edge 导出扩展兜底）
+src/core/browser-cookies.js    浏览器 Cookie 来源调度（Cookie 桥接快照优先；专用登录窗口次之；应用绑定加密下 Chrome 临时实例 + DevTools；Edge 导出扩展兜底）
 src/core/cookie-common.js       Cookie 公共工具：浏览器可执行文件定位、DevTools 连接、Cookie 列表转 Netscape 并写临时文件
-src/core/login-browser.js       OmniGrab 专用登录窗口：独立 profile 的可见浏览器、登录后经 DevTools 读取内存 Cookie 并缓存
+src/core/cookie-bridge.js       Cookie 桥接扩展：本机 HTTP 同步服务（令牌校验）、快照存储、扩展文件生成与 cookies.txt 转换
+src/core/login-browser.js       OmniGrab 专用登录窗口：独立 profile 可见浏览器（无调试端口）、关闭后经无界面实例读取 Cookie 并缓存
 src/core/store.js              配置、任务、历史持久化
 src/core/net.js                原生下载网络层（限速 / 续传）
 src/core/downloaders/          HTTP / HLS / DASH / yt-dlp 下载器
@@ -268,8 +277,9 @@ test/smoke-test.js             本地冒烟测试
 test/page-title.test.js        页面主标题提取单元测试
 test/cookie-fallback.test.js   浏览器 Cookie 被占用时的识别、跳过 Cookie 参数与关闭浏览器辅助测试
 test/locked-cookie.test.js     句柄复制读取被占用 Cookie 数据库的路径与布局单元测试
+test/cookie-bridge.test.js     Cookie 桥接扩展：令牌校验、同步接口、快照、Netscape 转换与来源优先级测试
 test/cookie-download-prompt.test.js 下载阶段需要登录 Cookie 时弹窗、等待登录后带 Cookie 重试与取消竞态测试
-test/login-browser.test.js     专用登录窗口 Cookie 识别、独立 profile 写入/导出与窗口关闭检测测试
+test/login-browser.test.js     专用登录窗口参数（不含远程调试）、Cookie 识别、独立 profile 写入/导出与窗口关闭检测测试
 test/ytdlp-robustness.test.js  yt-dlp 中文标题 UTF-8 与代理失败自动直连（不报中间错误、同站点记忆直连）测试
 bin/yt-dlp.exe                 内置 yt-dlp（独立版）
 bin/deno.exe                   内置 Deno

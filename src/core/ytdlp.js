@@ -643,7 +643,7 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
       // 浏览器 Cookie 不可用 / 没有该站点登录态，而站点要求登录（如 YouTube 的机器人验证）：
       // 给出针对性提示，主进程会引导打开 OmniGrab 专用登录窗口登录一次
       if (mode === 'browser' && isLoginRequired(raw)) {
-        const hint = '请点击「重新解析」并在提示中打开「专用登录窗口」登录一次（之后会自动使用），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt';
+        const hint = '请点击「重新解析」，在提示中安装一次「Cookie 桥接扩展」从正在运行的浏览器同步已登录 Cookie（推荐，无需关闭浏览器），或打开「专用登录窗口」登录一次，也可在「设置 → 网络 → Cookie」改用 cookies.txt';
         err.retryable = false;
         if (cookieSkipped) {
           if (cookieSkipReason === 'decrypt') {

@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const channels = [
   'tasks', 'task-progress', 'task-status', 'history', 'tool-progress', 'tool-status', 'log', 'clipboard-link',
-  'thumb-updated',
+  'thumb-updated', 'cookie-bridge-status',
   'sniff:items', 'sniff:state', 'sniff:focus-page', 'sniff:focus-address',
 ];
 
@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('api', {
   checkToolPath: (kind, value) => ipcRenderer.invoke('tools:check-path', kind, value),
   installYtdlp: () => ipcRenderer.invoke('tools:install-ytdlp'),
   openPluginDir: (dir) => ipcRenderer.invoke('ytdlp:open-plugin-dir', dir),
+  getCookieBridgeStatus: () => ipcRenderer.invoke('cookie-bridge:status'),
+  openCookieBridgeDir: () => ipcRenderer.invoke('cookie-bridge:open-dir'),
 
   chooseDirectory: () => ipcRenderer.invoke('dialog:directory'),
   chooseFile: (kind) => ipcRenderer.invoke('dialog:file', kind),

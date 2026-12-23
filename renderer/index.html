@@ -470,7 +470,7 @@
                 </div>
               </div>
               <div class="setting-row hidden" id="cookieBrowserRow">
-                <div class="setting-info"><div class="setting-name">浏览器与配置名称</div><div class="setting-desc">旧版 Chrome / Edge 运行时可自动直接读取 Cookie（无需关闭浏览器）；新版 Chrome / Edge 启用应用绑定加密或安全限制导致无法自动读取时，解析/下载会提示打开「OmniGrab 专用登录窗口」：在独立浏览器窗口中登录一次即可，之后自动使用该登录态，不影响日常浏览器。也可改用浏览器插件导出的 cookies.txt；配置名称可留空（自动识别最近使用的配置）</div></div>
+                <div class="setting-info"><div class="setting-name">浏览器与配置名称</div><div class="setting-desc">读取本机浏览器 Cookie 时指定浏览器；配置名称可留空（自动识别最近使用的配置）。新版 Edge / Chrome 运行时启用了应用绑定加密，外部程序无法直接解密其 Cookie 数据库——推荐使用下方「Cookie 桥接扩展」从已登录的浏览器读取；也可在提示中使用「专用登录窗口」登录一次，或改用 cookies.txt</div></div>
                 <div class="setting-control two">
                   <select id="settingCookieBrowser">
                     <option value="edge">Microsoft Edge</option>
@@ -482,6 +482,19 @@
                     <option value="vivaldi">Vivaldi</option>
                   </select>
                   <input type="text" id="settingCookieProfile" placeholder="配置名称（可选，如 Default）" autocomplete="off" />
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Cookie 桥接扩展（推荐，读取正在运行的浏览器）</div>
+                  <div class="setting-desc">在已登录 YouTube 等网站的 Edge / Chrome 中安装一次 OmniGrab 桥接扩展后，扩展会把该浏览器的登录 Cookie 通过本机 127.0.0.1 自动同步给 OmniGrab：无需关闭浏览器、无需重新登录、不受任何浏览器版本的应用绑定加密限制。Cookie 只保存在本机，不上传网络</div>
+                </div>
+                <div class="setting-control stack-control">
+                  <div id="cookieBridgeStatus" class="hint-inline">正在检测桥接扩展…</div>
+                  <div class="input-with-btn">
+                    <button class="btn ghost sm" id="openCookieBridgeDir" type="button">打开扩展文件夹</button>
+                    <button class="btn ghost sm" id="copyCookieBridgeSteps" type="button">复制安装步骤</button>
+                  </div>
                 </div>
               </div>
             </div>

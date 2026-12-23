@@ -79,36 +79,36 @@ const { prepareCookieSource } = require('../src/core/browser-cookies');
     source.cleanup();
     assert.equal(fs.existsSync(source.file), false, '临时 cookies.txt 清理后应删除');
 
-    // 3. prepareCookieSource 优先返回专用登录 Cookie
+    // 3. prepareCookieSource 返回专用登录 Cookie（未配置桥接时）
     const prepared = await prepareCookieSource({ cookieMode: 'browser', cookieBrowser: 'edge' });
     assert.ok(prepared, '应返回 Cookie 来源');
-    assert.equal(prepared.provider, 'login', '应优先使用专用登录窗口 Cookie');
+    assert.equal(prepared.provider, 'login', '未配置桥接时应使用专用登录窗口 Cookie');
     assert.equal(prepared.kind, 'file');
     const preparedText = fs.readFileSync(prepared.cookieFile, 'utf8');
     assert.match(preparedText, /LOGIN_INFO\tyt-login-value/);
     prepared.cleanup();
 
-    // 4. 等待登录窗口关闭：页面目标存在后关闭页面 → 轮询应判定窗口已关闭
-    const portFile = path.join(userDataDir, 'DevToolsActivePort');
-    try { fs.rmSync(portFile, { force: true }); } catch (_) { /* ignore */ }
+    // 4. 可见登录窗口参数不得带远程调试/自动化开关（否则 Google 登录会报「此浏览器或应用可能不安全」）
+    const loginArgs = loginBrowser.loginWindowArgs(userDataDir, 'https://www.youtube.com/');
+    assert.ok(loginArgs.some((arg) => arg.startsWith(`--user-data-dir=${userDataDir}`)), '应使用独立 profile');
+    assert.ok(loginArgs.includes('https://www.youtube.com/'), '应打开目标站点入口');
+    for (const flag of ['--remote-debugging-port', '--remote-debugging-pipe', '--remote-allow-origins', '--enable-automation']) {
+      assert.equal(loginArgs.some((arg) => arg.startsWith(flag)), false, `登录窗口不应携带 ${flag}`);
+    }
+
+    // 5. 等待登录窗口关闭：通过跟踪浏览器进程退出判断（周期性轮询）
     child = spawn(exe, [
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-sync',
-      `--user-data-dir=${userDataDir}`, '--profile-directory=Default',
-      '--remote-debugging-port=0', '--remote-allow-origins=*', 'data:text/html,login-window-test',
+      `--user-data-dir=${userDataDir}`, '--profile-directory=Default', 'about:blank',
     ], { windowsHide: true, stdio: 'ignore' });
-    const ready2 = await waitForDevToolsPort(userDataDir, child, 15000);
-    assert.ok(ready2.port, `等待窗口测试用浏览器应能启动：${ready2.error || ''}`);
-    const ws2 = `ws://127.0.0.1:${ready2.port}${ready2.wsPath}`;
-    const waitPromise = loginBrowser.waitForLoginWindowClose({ timeoutMs: 10000, pollMs: 150 });
-    await sleep(500);
-    const targets = await sendCdp(ws2, 'Target.getTargets', {}, 3000);
-    const page = (targets.targetInfos || []).find((t) => t.type === 'page');
-    assert.ok(page, '应存在页面目标');
-    await sendCdp(ws2, 'Target.closeTarget', { targetId: page.targetId }, 3000);
-    const waitResult = await waitPromise;
-    assert.equal(waitResult, 'closed', '页面全部关闭后应判定专用登录窗口已关闭');
+    await sleep(1200);
+    assert.equal(child.exitCode, null, '测试用浏览器进程应仍在运行');
+    const waitPromise = loginBrowser.waitForLoginWindowClose({ timeoutMs: 10000, pollMs: 120, child });
+    await sleep(350);
     await stopBrowser(child);
     child = null;
+    const waitResult = await waitPromise;
+    assert.equal(waitResult, 'closed', '浏览器进程退出后应判定专用登录窗口已关闭');
   } finally {
     if (child) await stopBrowser(child);
     try { fs.rmSync(base, { recursive: true, force: true }); } catch (_) { /* 文件占用时忽略 */ }

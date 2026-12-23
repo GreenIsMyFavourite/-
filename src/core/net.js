@@ -1,10 +1,9 @@
 'use strict';
 
 const fs = require('node:fs');
-const { once } = require('node:events');
 const { finished } = require('node:stream/promises');
 const { Readable } = require('node:stream');
-const { CancelError } = require('./utils');
+const { CancelError, writeChunk } = require('./utils');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 OmniGrab/2.3';
 
@@ -208,7 +207,7 @@ async function streamToFile(url, dest, opts = {}) {
       if (opts.waitFn) await opts.waitFn();
       if (opts.signal?.aborted) throw new CancelError();
       if (opts.limiter) await opts.limiter.wait(chunk.length);
-      if (!out.write(chunk)) await once(out, 'drain');
+      await writeChunk(out, chunk);
       bytes += chunk.length;
       if (opts.onChunk) opts.onChunk(bytes, chunk.length);
     }

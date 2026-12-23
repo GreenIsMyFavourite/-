@@ -127,14 +127,17 @@ function stableSuffix(filePath) {
 }
 
 function queryHandleTable(a) {
+  const MAX_TABLE_BYTES = 512 * 1024 * 1024;
   let size = 1 << 20;
   for (let i = 0; i < 8; i += 1) {
+    if (size > MAX_TABLE_BYTES) return null;
     const buf = Buffer.alloc(size);
     const ret = [0];
     const status = a.NtQuerySystemInformation(64, buf, buf.length, ret) >>> 0;
     if (status === 0) return buf;
     if (status === 0xC0000004) {
-      size = Math.max(Number(ret[0]) + 65536, size * 2);
+      const needed = Number(ret[0]) || 0;
+      size = Math.min(MAX_TABLE_BYTES, Math.max(needed + 65536, size * 2));
       continue;
     }
     return null;
@@ -151,14 +154,14 @@ function readLockedFile(filePath, exeNames) {
   const table = queryHandleTable(a);
   if (!table) return null;
   const count = Number(table.readBigUInt64LE(0));
+  const maxCount = Math.max(0, Math.floor((table.length - 16) / 40));
   const target = stableSuffix(filePath);
   const current = a.GetCurrentProcess();
   const procHandles = new Map();
   let found = null;
   try {
-    for (let i = 0; i < count && !found; i += 1) {
+    for (let i = 0; i < count && i < maxCount && !found; i += 1) {
       const off = 16 + i * 40;
-      if (off + 40 > table.length) break;
       const pid = Number(table.readBigUInt64LE(off + 8));
       if (!pids.has(pid)) continue;
       let hProc = procHandles.get(pid);

@@ -14,9 +14,34 @@ function readJson(file, fallback) {
 }
 
 function writeJson(file, value) {
+  const text = JSON.stringify(value, null, 2);
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmp, file);
+  let lastError = null;
+  try {
+    fs.writeFileSync(tmp, text, 'utf8');
+  } catch (err) {
+    lastError = err;
+  }
+  if (!lastError) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        fs.renameSync(tmp, file);
+        return;
+      } catch (err) {
+        lastError = err;
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) break;
+        // Windows 下目标文件可能被杀毒软件/索引服务短暂占用：等待后重试
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * (attempt + 1));
+      }
+    }
+  }
+  // 原子替换失败时退回直接覆盖写入，避免一次临时占用导致设置/历史保存失败
+  try {
+    fs.writeFileSync(file, text, 'utf8');
+  } catch (err) {
+    throw lastError || err;
+  }
+  try { fs.rmSync(tmp, { force: true }); } catch (_) { /* ignore */ }
 }
 
 const HISTORY_LIMIT = 500;
@@ -73,11 +98,12 @@ class Store {
     }));
     this.history = readJson(this.historyPath, []);
     if (!Array.isArray(this.history)) this.history = [];
+    this.history = this.history.filter((item) => item && typeof item === 'object');
     if (this.history.length > HISTORY_LIMIT) this.history = this.history.slice(0, HISTORY_LIMIT);
   }
 
   saveSettings(settings) {
-    this.settings = { ...this.settings, ...settings };
+    this.settings = { ...this.settings, ...(settings && typeof settings === 'object' ? settings : {}) };
     writeJson(this.settingsPath, this.settings);
     return this.settings;
   }

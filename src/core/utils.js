@@ -3,10 +3,22 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { finished } = require('node:stream/promises');
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+// 删除文件/目录，失败时静默忽略（清理临时分片等场景）
+function removeQuiet(target) {
+  if (!target) return;
+  try { fs.rmSync(target, { recursive: true, force: true }); } catch (_) { /* ignore */ }
+}
+
+// 去掉 HTTP 头里的换行，避免头注入
+function cleanHeaderValue(value) {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
 
 function uid() {
@@ -40,12 +52,15 @@ function sanitizeFilename(name, fallback = 'download') {
   let result = String(name || '').trim();
   try { result = decodeURIComponent(result); } catch (_) { /* ignore */ }
   result = result.replace(/[\\/:*?"<>|\x00-\x1F]/g, '_').replace(/\s+/g, ' ').trim();
-  result = result.replace(/^\.+/, '').trim();
+  result = result.replace(/^\.+/, '').replace(/[. ]+$/g, '').trim();
   if (!result) result = fallback;
   if (result.length > 180) {
     const ext = path.extname(result);
     result = result.slice(0, 180 - ext.length) + ext;
   }
+  result = result.replace(/[. ]+$/g, '').trim() || fallback;
+  // Windows 保留设备名（CON / NUL / COM1 等）不能直接作为文件名
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(result)) result = `_${result}`;
   return result;
 }
 
@@ -83,11 +98,67 @@ function toPosix(p) {
   return String(p).replace(/\\/g, '/');
 }
 
+// 向可写流写入一块数据并等待 drain；流已关闭/出错时立即拒绝，避免永远挂起
+function writeChunk(stream, chunk) {
+  return new Promise((resolve, reject) => {
+    if (stream.destroyed || stream.errored) {
+      reject(stream.errored || new Error('写入流已关闭'));
+      return;
+    }
+    const cleanup = () => {
+      stream.removeListener('drain', onDrain);
+      stream.removeListener('error', onError);
+      stream.removeListener('close', onClose);
+    };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onError = (err) => { cleanup(); reject(err); };
+    const onClose = () => { cleanup(); reject(stream.errored || new Error('写入流已关闭')); };
+    stream.once('drain', onDrain);
+    stream.once('error', onError);
+    stream.once('close', onClose);
+    try {
+      if (stream.write(chunk)) { cleanup(); resolve(); }
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
+  });
+}
+
+// 顺序合并多个文件为 dest（流式写入，不整块读入内存），失败时保留源文件
+async function mergeFilesToFile(parts, dest) {
+  ensureDir(path.dirname(dest));
+  const out = fs.createWriteStream(dest);
+  let outError = null;
+  out.on('error', (err) => { outError = err; });
+  try {
+    for (const part of parts) {
+      if (outError) throw outError;
+      const reader = fs.createReadStream(part);
+      try {
+        for await (const chunk of reader) {
+          if (outError) throw outError;
+          await writeChunk(out, chunk);
+        }
+      } finally {
+        reader.destroy();
+      }
+    }
+    if (outError) throw outError;
+    out.end();
+    await finished(out);
+  } catch (err) {
+    out.destroy();
+    try { await finished(out); } catch (_) { /* ignore */ }
+    throw outError || err;
+  }
+}
+
 function runFfmpeg(args, ffmpegPath = 'ffmpeg', signal) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args, { windowsHide: true });
     let stderr = '';
-    const onAbort = () => child.kill();
+    const onAbort = () => killTree(child);
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
@@ -97,9 +168,9 @@ function runFfmpeg(args, ffmpegPath = 'ffmpeg', signal) {
       if (err) reject(err);
       else resolve();
     };
+    child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
-      const text = chunk.toString();
-      stderr = (stderr + text).slice(-8000);
+      stderr = (stderr + chunk).slice(-8000);
     });
     child.on('error', (err) => finish(new Error(`无法启动 ffmpeg（${ffmpegPath}）：${err.message}`)));
     child.on('close', (code) => {
@@ -154,16 +225,9 @@ function escapePercent(text) {
   return String(text || '').replace(/%/g, '%%');
 }
 
-function formatSize(bytes) {
-  const n = Number(bytes) || 0;
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
-  return `${(n / 1024 ** 3).toFixed(2)} GB`;
-}
-
 module.exports = {
-  ensureDir, uid, sleep, detectType, parseContentDisposition, sanitizeFilename,
-  filenameFromUrl, resolveUrl, formatBytes, formatEta, toPosix, runFfmpeg, CancelError,
-  PauseError, MEDIA_EXTENSIONS, stripKnownExt, killTree, escapePercent, formatSize,
+  ensureDir, removeQuiet, cleanHeaderValue, uid, sleep, detectType, parseContentDisposition,
+  sanitizeFilename, filenameFromUrl, resolveUrl, formatBytes, formatEta, toPosix, runFfmpeg,
+  CancelError, PauseError, MEDIA_EXTENSIONS, stripKnownExt, killTree, escapePercent,
+  writeChunk, mergeFilesToFile,
 };

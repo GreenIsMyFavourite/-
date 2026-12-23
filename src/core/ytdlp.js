@@ -3,7 +3,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
-const { killTree } = require('./utils');
+const { killTree, cleanHeaderValue } = require('./utils');
 const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked, isLoginRequired } = require('./errors');
 const { browserLabel } = require('./browser');
 const { createCookieSnapshot } = require('./locked-cookie');
@@ -60,10 +60,6 @@ function ffmpegLocation(tools) {
   const target = info.path || '';
   if (!target || !path.isAbsolute(target)) return '';
   return path.dirname(target);
-}
-
-function cleanHeaderValue(value) {
-  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
 
 // 从 yt-dlp 2025.11.12 起支持 --js-runtimes 指定 JS 运行时位置（YouTube 等站点解析签名需要）
@@ -202,10 +198,14 @@ function parseJsonOutput(stdout) {
   return JSON.parse(text.slice(start, end + 1));
 }
 
-async function fetchThumbData(thumbUrl, referer) {
+async function fetchThumbData(thumbUrl, referer, outerSignal) {
   const url = String(thumbUrl || '').trim();
   if (!/^https?:\/\//i.test(url)) return '';
   try {
+    const timeout = AbortSignal.timeout(10000);
+    const signal = outerSignal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([outerSignal, timeout])
+      : timeout;
     const res = await fetch(url, {
       headers: {
         'User-Agent': UA,
@@ -213,13 +213,22 @@ async function fetchThumbData(thumbUrl, referer) {
         ...(referer ? { Referer: referer } : {}),
       },
       redirect: 'follow',
-      signal: AbortSignal.timeout(10000),
+      signal,
     });
-    if (!res.ok) return '';
+    if (!res.ok) {
+      try { await res.body?.cancel(); } catch (_) { /* ignore */ }
+      return '';
+    }
     const length = Number(res.headers.get('content-length')) || 0;
-    if (length > 4 * 1024 * 1024) return '';
-    const type = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-    if (!/^image\//i.test(type)) return '';
+    if (length > 4 * 1024 * 1024) {
+      try { await res.body?.cancel(); } catch (_) { /* ignore */ }
+      return '';
+    }
+    const type = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!/^image\/(?:jpeg|jpg|png|webp|gif|avif|bmp)$/.test(type)) {
+      try { await res.body?.cancel(); } catch (_) { /* ignore */ }
+      return '';
+    }
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > 4 * 1024 * 1024) return '';
     return `data:${type};base64,${buf.toString('base64')}`;
@@ -530,19 +539,20 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
   };
 
   const netArgs = [];
-  const mode = appendNetworkArgs(netArgs, settings, cookieMode, { referer: null, userAgent: null });
-  // 浏览器正在运行并锁住 Cookie 数据库时，直接读取句柄复制品，不关闭浏览器也能携带登录 Cookie
+  let mode = 'none';
   let cookieSnapshot = null;
-  if (mode === 'browser') {
-    cookieSnapshot = createCookieSnapshot(settings);
-    if (cookieSnapshot) {
-      netArgs.length = 0;
-      appendNetworkArgs(netArgs, settings, cookieMode, {
-        referer: null, userAgent: null, cookieProfile: cookieSnapshot.profilePath,
-      });
-    }
-  }
   try {
+    mode = appendNetworkArgs(netArgs, settings, cookieMode, { referer: null, userAgent: null });
+    // 浏览器正在运行并锁住 Cookie 数据库时，直接读取句柄复制品，不关闭浏览器也能携带登录 Cookie
+    if (mode === 'browser') {
+      cookieSnapshot = createCookieSnapshot(settings);
+      if (cookieSnapshot) {
+        netArgs.length = 0;
+        appendNetworkArgs(netArgs, settings, cookieMode, {
+          referer: null, userAgent: null, cookieProfile: cookieSnapshot.profilePath,
+        });
+      }
+    }
     let res = await runOnce(buildArgs(netArgs));
     let cookieSkipped = false;
     if (!res.ok && !res.aborted && mode === 'browser') {
@@ -596,11 +606,13 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
     if (cookieSkipped) result.cookieSkipped = true;
     if (cookieSnapshot) result.cookieExtracted = true;
     if (thumbnail && result.thumbnail) {
-      result.thumbData = await fetchThumbData(result.thumbnail, result.webpageUrl || url);
+      result.thumbData = await fetchThumbData(result.thumbnail, result.webpageUrl || url, signal);
     }
     return result;
   } finally {
-    if (cookieSnapshot) cookieSnapshot.cleanup();
+    if (cookieSnapshot) {
+      try { cookieSnapshot.cleanup(); } catch (_) { /* ignore */ }
+    }
   }
 }
 

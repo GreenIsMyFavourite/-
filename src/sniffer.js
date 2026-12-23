@@ -532,7 +532,7 @@ class Sniffer {
   }
 
   removeItem(id) {
-    const item = this.byUrl.get(id) || this.items.find((it) => it.id === id);
+    const item = this.items.find((it) => it.id === id);
     if (!item) return;
     this.byUrl.delete(item.url);
     this.items = this.items.filter((it) => it.id !== id);

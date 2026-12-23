@@ -12,16 +12,18 @@ function isCookieDbLocked(value) {
   return COOKIE_DB_LOCKED_RE.test(String(value || ''));
 }
 
-// 站点要求登录 / 机器人验证 / 年龄验证（通常需要携带登录 Cookie）
-const LOGIN_REQUIRED_RE = /Sign in to confirm|Login required|requires authentication|Please sign in|not logged in|You need to log in|login required|请先登录|需要登录|confirm your age|age[- ]restricted|inappropriate for some users/i;
+// 站点要求登录 / 机器人验证（通常需要携带登录 Cookie）
+const LOGIN_REQUIRED_RE = /Sign in to confirm|Login required|requires authentication|Please sign in|not logged in|You need to log in|login required|请先登录|需要登录/i;
+const AGE_RESTRICTED_RE = /age[- ]restricted|confirm your age|inappropriate for some users/i;
 
 function isLoginRequired(value) {
-  return LOGIN_REQUIRED_RE.test(String(value || ''));
+  const text = String(value || '');
+  return LOGIN_REQUIRED_RE.test(text) || AGE_RESTRICTED_RE.test(text);
 }
 
 const RULES = [
   {
-    re: /Could not copy .*cookie database|Cookie database is locked|cookie database.*(?:locked|in use|busy)|cookies\.sqlite.*(?:locked|busy)/i,
+    re: COOKIE_DB_LOCKED_RE,
     message: '读取浏览器 Cookie 失败：Cookie 数据库被占用',
     hint: '浏览器正在运行占用了 Cookie 数据库；可完全退出浏览器后重试，或改用「Cookie 文件」方式',
     retryable: false,
@@ -57,13 +59,13 @@ const RULES = [
     retryable: false,
   },
   {
-    re: /Sign in to confirm|Login required|requires authentication|Please sign in|not logged in|You need to log in|login required|请先登录|需要登录/i,
+    re: LOGIN_REQUIRED_RE,
     message: '该内容需要登录后才能访问',
     hint: '请到「设置 → 网络 → Cookie」读取浏览器登录态，或选择导出的 cookies.txt',
     retryable: false,
   },
   {
-    re: /age[- ]restricted|confirm your age|inappropriate for some users/i,
+    re: AGE_RESTRICTED_RE,
     message: '该内容有年龄限制，需要登录账号才能访问',
     hint: '请配置已登录账号的浏览器 Cookie 后重试',
     retryable: false,

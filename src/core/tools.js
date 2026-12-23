@@ -3,10 +3,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { once } = require('node:events');
 const { finished } = require('node:stream/promises');
 const { Readable } = require('node:stream');
-const { ensureDir, formatSize } = require('./utils');
+const { ensureDir, formatBytes, writeChunk } = require('./utils');
 
 const EXE = process.platform === 'win32' ? '.exe' : '';
 const RELEASE_NAMES = {
@@ -21,20 +20,21 @@ function run(command, args, { timeout = 8000 } = {}) {
     let stdout = '';
     let stderr = '';
     let done = false;
-    let child;
+    let timer = null;
+    let child = null;
     const finish = (payload) => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       resolve(payload);
     };
     try {
       child = spawn(command, args, { windowsHide: true });
     } catch (err) {
-      resolve({ ok: false, stdout: '', stderr: '', message: err.message });
+      finish({ ok: false, stdout: '', stderr: '', message: err.message });
       return;
     }
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try { child.kill(); } catch (_) { /* ignore */ }
       finish({ ok: false, stdout, stderr, message: '检测超时' });
     }, timeout);
@@ -275,7 +275,7 @@ class ToolManager {
           if (outError) throw outError;
           bump();
           received += chunk.length;
-          if (!out.write(chunk)) await once(out, 'drain');
+          await writeChunk(out, chunk);
           const now = Date.now();
           if (now - emitted > 200) {
             emitted = now;
@@ -285,8 +285,8 @@ class ToolManager {
               total,
               percent: total ? Math.min(99, Math.round((received / total) * 100)) : 0,
               message: total
-                ? `正在下载 yt-dlp  ${formatSize(received)} / ${formatSize(total)}`
-                : `正在下载 yt-dlp  ${formatSize(received)}`,
+                ? `正在下载 yt-dlp  ${formatBytes(received)} / ${formatBytes(total)}`
+                : `正在下载 yt-dlp  ${formatBytes(received)}`,
             });
           }
         }

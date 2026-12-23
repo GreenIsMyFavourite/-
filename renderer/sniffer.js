@@ -53,15 +53,17 @@ function render() {
 
 async function go(value) {
   const text = String(value || '').trim();
-  const snapshot = await bridge.sniffNav('go', text);
-  if (snapshot) apply(snapshot);
+  try {
+    const snapshot = await bridge.sniffNav('go', text);
+    if (snapshot) apply(snapshot);
+  } catch (_) { /* 嗅探窗口关闭瞬间可能失败，忽略 */ }
   $('#addrInput').blur();
 }
 
 function bind() {
-  $('#backBtn').addEventListener('click', () => bridge.sniffNav('back').then(apply));
-  $('#fwdBtn').addEventListener('click', () => bridge.sniffNav('forward').then(apply));
-  $('#reloadBtn').addEventListener('click', () => bridge.sniffNav('reload').then(apply));
+  $('#backBtn').addEventListener('click', () => bridge.sniffNav('back').then(apply).catch(() => {}));
+  $('#fwdBtn').addEventListener('click', () => bridge.sniffNav('forward').then(apply).catch(() => {}));
+  $('#reloadBtn').addEventListener('click', () => bridge.sniffNav('reload').then(apply).catch(() => {}));
   $('#addrForm').addEventListener('submit', (event) => {
     event.preventDefault();
     go($('#addrInput').value);

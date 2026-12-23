@@ -146,7 +146,13 @@ class YtdlpDownloader {
       throw err;
     }
     const { args, dir, exe, cleanup: cleanupCookies } = prepared;
-    ensureDir(dir);
+    try {
+      ensureDir(dir);
+    } catch (err) {
+      if (cleanupCookies) { try { cleanupCookies(); } catch (_) { /* ignore */ } }
+      err.retryable = false;
+      throw err;
+    }
 
     return new Promise((resolve, reject) => {
       let child;
@@ -167,10 +173,12 @@ class YtdlpDownloader {
       let finalPath = '';
       let currentItem = '';
       let rl = null;
+      let abortTimer = null;
 
       const cleanup = () => {
         if (signal) signal.removeEventListener('abort', onCancel);
         if (pauseSignal) pauseSignal.removeEventListener('abort', onPause);
+        if (abortTimer) { clearTimeout(abortTimer); abortTimer = null; }
       };
       const finish = (err) => {
         if (settled) return;
@@ -181,8 +189,13 @@ class YtdlpDownloader {
         if (err) reject(err);
         else resolve();
       };
-      const onCancel = () => killTree(child);
-      const onPause = () => killTree(child);
+      // 结束进程树后若 8 秒内仍未退出，直接按取消/暂停收尾，避免任务卡在「正在暂停/取消」
+      const abortWith = (err) => {
+        killTree(child);
+        if (!abortTimer) abortTimer = setTimeout(() => finish(err), 8000);
+      };
+      const onCancel = () => abortWith(new CancelError());
+      const onPause = () => abortWith(new PauseError());
       if (signal) {
         if (signal.aborted) onCancel();
         else signal.addEventListener('abort', onCancel, { once: true });

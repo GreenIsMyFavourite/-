@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fetchText, fetchBuffer } = require('../net');
-const { ensureDir, resolveUrl, toPosix, runFfmpeg } = require('../utils');
+const { ensureDir, resolveUrl, toPosix, runFfmpeg, removeQuiet, PauseError } = require('../utils');
 
 // 单个播放列表允许的最大分片数，防止异常播放列表占用过多内存
 const MAX_SEGMENTS = 200000;
@@ -93,7 +93,7 @@ function parseRange(value) {
 async function fetchWithLimit(url, ctx, options = {}) {
   return fetchBuffer(url, {
     headers: { ...(ctx.requestHeaders || {}), ...(options.headers || {}) },
-    signal: ctx.signal,
+    signal: options.signal || ctx.signal,
     timeoutMs: Math.max(ctx.timeoutMs * 10, 120000),
     limiter: ctx.limiter,
   });
@@ -123,96 +123,121 @@ class HlsDownloader {
 
     const tempDir = `${dest}.hls`;
     ensureDir(tempDir);
-    let bytesDone = 0;
-    let piecesDone = 0;
-    onProgress(0, 0);
-    onPiece(0, segments.length);
+    try {
+      let bytesDone = 0;
+      let piecesDone = 0;
+      onProgress(0, 0);
+      onPiece(0, segments.length);
 
-    // 下载密钥与初始化片段
-    let localKey = null;
-    if (key && key.uri && key.method && key.method !== 'NONE') {
-      const keyFile = path.join(tempDir, 'key.bin');
-      if (!fs.existsSync(keyFile) || fs.statSync(keyFile).size === 0) {
-        const buf = await fetchWithLimit(resolveUrl(playlistUrl, key.uri), ctx);
-        fs.writeFileSync(keyFile, buf);
+      // 下载密钥与初始化片段
+      let localKey = null;
+      if (key && key.uri && key.method && key.method !== 'NONE') {
+        const keyFile = path.join(tempDir, 'key.bin');
+        if (!fs.existsSync(keyFile) || fs.statSync(keyFile).size === 0) {
+          const buf = await fetchWithLimit(resolveUrl(playlistUrl, key.uri), ctx);
+          fs.writeFileSync(keyFile, buf);
+        }
+        localKey = { ...key, uri: 'key.bin' };
       }
-      localKey = { ...key, uri: 'key.bin' };
-    }
-    let localMap = null;
-    if (map && map.uri) {
-      const mapFile = path.join(tempDir, 'init.mp4');
-      if (!fs.existsSync(mapFile) || fs.statSync(mapFile).size === 0) {
-        const range = parseRange(map.range);
-        const buf = await fetchWithLimit(resolveUrl(playlistUrl, map.uri), ctx, {
-          headers: range ? { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } : {},
-        });
-        fs.writeFileSync(mapFile, buf);
-      }
-      localMap = { uri: 'init.mp4' };
-    }
-
-    const threads = Math.max(1, Math.min(16, Number(settings.threadsPerTask) || 4));
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < segments.length && !ctx.signal.aborted) {
-        const index = cursor;
-        cursor += 1;
-        await waitFn();
-        check();
-        const segment = segments[index];
-        const ext = segment.url.split(/[?#]/)[0].toLowerCase().endsWith('.m4s') ? '.m4s' : '.ts';
-        const file = path.join(tempDir, `seg_${String(index).padStart(5, '0')}${ext}`);
-        if (fs.existsSync(file) && fs.statSync(file).size > 0) {
-          bytesDone += fs.statSync(file).size;
-        } else {
-          const range = segment.range;
-          const buf = await fetchWithLimit(segment.url, ctx, {
+      let localMap = null;
+      if (map && map.uri) {
+        const mapFile = path.join(tempDir, 'init.mp4');
+        if (!fs.existsSync(mapFile) || fs.statSync(mapFile).size === 0) {
+          const range = parseRange(map.range);
+          const buf = await fetchWithLimit(resolveUrl(playlistUrl, map.uri), ctx, {
             headers: range ? { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } : {},
           });
-          fs.writeFileSync(file, buf);
-          bytesDone += buf.length;
+          fs.writeFileSync(mapFile, buf);
         }
-        piecesDone += 1;
-        onPiece(piecesDone, segments.length);
-        onProgress(bytesDone, 0);
+        localMap = { uri: 'init.mp4' };
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(threads, segments.length) }, worker));
-    check();
 
-    // 生成本地播放列表，让 ffmpeg 从本地文件合并
-    const lines = ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${Math.ceil(targetDuration)}`, '#EXT-X-MEDIA-SEQUENCE:0'];
-    if (localKey) {
-      const attrs = [`METHOD=${localKey.method}`, `URI="${localKey.uri}"`];
-      if (localKey.iv) attrs.push(`IV=${localKey.iv}`);
-      lines.push(`#EXT-X-KEY:${attrs.join(',')}`);
+      const threads = Math.max(1, Math.min(16, Number(settings.threadsPerTask) || 4));
+      // 任一 worker 失败/暂停/取消时中止同批其他请求，并等所有 worker 退出后再清理临时目录
+      const local = new AbortController();
+      const relay = () => local.abort(ctx.signal.reason);
+      if (ctx.signal.aborted) relay();
+      else ctx.signal.addEventListener('abort', relay, { once: true });
+      let failed = null;
+      const stop = (err) => { if (!failed) failed = err; local.abort(err); };
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < segments.length && !local.signal.aborted) {
+          const index = cursor;
+          cursor += 1;
+          try {
+            await waitFn();
+            check();
+            const segment = segments[index];
+            const ext = segment.url.split(/[?#]/)[0].toLowerCase().endsWith('.m4s') ? '.m4s' : '.ts';
+            const file = path.join(tempDir, `seg_${String(index).padStart(5, '0')}${ext}`);
+            if (fs.existsSync(file) && fs.statSync(file).size > 0) {
+              bytesDone += fs.statSync(file).size;
+            } else {
+              const range = segment.range;
+              const buf = await fetchWithLimit(segment.url, ctx, {
+                headers: range ? { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } : {},
+                signal: local.signal,
+              });
+              if (local.signal.aborted) return;
+              fs.writeFileSync(file, buf);
+              bytesDone += buf.length;
+            }
+            piecesDone += 1;
+            onPiece(piecesDone, segments.length);
+            onProgress(bytesDone, 0);
+          } catch (err) {
+            stop(err);
+            return;
+          }
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(threads, segments.length) }, worker));
+      } finally {
+        ctx.signal.removeEventListener('abort', relay);
+      }
+      if (failed) throw failed;
+      check();
+
+      // 生成本地播放列表，让 ffmpeg 从本地文件合并
+      const lines = ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${Math.ceil(targetDuration)}`, '#EXT-X-MEDIA-SEQUENCE:0'];
+      if (localKey) {
+        const attrs = [`METHOD=${localKey.method}`, `URI="${localKey.uri}"`];
+        if (localKey.iv) attrs.push(`IV=${localKey.iv}`);
+        lines.push(`#EXT-X-KEY:${attrs.join(',')}`);
+      }
+      if (localMap) lines.push(`#EXT-X-MAP:URI="${localMap.uri}"`);
+      segments.forEach((segment, index) => {
+        const ext = segment.url.split(/[?#]/)[0].toLowerCase().endsWith('.m4s') ? '.m4s' : '.ts';
+        lines.push(`#EXTINF:${segment.duration || 0},`, `seg_${String(index).padStart(5, '0')}${ext}`);
+      });
+      lines.push('#EXT-X-ENDLIST');
+      const localPlaylist = path.join(tempDir, 'local.m3u8');
+      fs.writeFileSync(localPlaylist, lines.join('\n') + '\n', 'utf8');
+
+      await waitFn();
+      check();
+      await runFfmpeg([
+        '-y',
+        '-allowed_extensions', 'ALL',
+        '-protocol_whitelist', 'file,crypto,data',
+        '-i', toPosix(localPlaylist),
+        '-c', 'copy',
+        '-bsf:a', 'aac_adtstoasc',
+        '-movflags', '+faststart',
+        toPosix(dest),
+      ], ctx.ffmpegPath, ctx.signal);
+
+      removeQuiet(tempDir);
+      const size = fs.statSync(dest).size;
+      onProgress(size, size);
+      onPiece(segments.length, segments.length);
+    } catch (err) {
+      // 暂停时保留已下载分片以便续传；取消/失败则清理临时目录，避免分片长期占用磁盘
+      if (!(err instanceof PauseError)) removeQuiet(tempDir);
+      throw err;
     }
-    if (localMap) lines.push(`#EXT-X-MAP:URI="${localMap.uri}"`);
-    segments.forEach((segment, index) => {
-      const ext = segment.url.split(/[?#]/)[0].toLowerCase().endsWith('.m4s') ? '.m4s' : '.ts';
-      lines.push(`#EXTINF:${segment.duration || 0},`, `seg_${String(index).padStart(5, '0')}${ext}`);
-    });
-    lines.push('#EXT-X-ENDLIST');
-    const localPlaylist = path.join(tempDir, 'local.m3u8');
-    fs.writeFileSync(localPlaylist, lines.join('\n') + '\n', 'utf8');
-
-    await waitFn();
-    check();
-    await runFfmpeg([
-      '-y',
-      '-allowed_extensions', 'ALL',
-      '-protocol_whitelist', 'file,crypto,data',
-      '-i', toPosix(localPlaylist),
-      '-c', 'copy',
-      '-bsf:a', 'aac_adtstoasc',
-      '-movflags', '+faststart',
-      toPosix(dest),
-    ], ctx.ffmpegPath, ctx.signal);
-
-    fs.rmSync(tempDir, { recursive: true, force: true });
-    const size = fs.statSync(dest).size;
-    onProgress(size, size);
-    onPiece(segments.length, segments.length);
   }
 }
 

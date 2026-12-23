@@ -2,9 +2,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { finished } = require('node:stream/promises');
 const { probe, streamToFile } = require('../net');
-const { ensureDir } = require('../utils');
+const { ensureDir, removeQuiet, mergeFilesToFile } = require('../utils');
+
+// HTTP 分片续传最多使用 16 个线程；清理旧线程数 / 旧模式遗留的分片，避免长期占用磁盘
+const MAX_THREADS = 16;
 
 function partSize(total, threads, index) {
   const chunk = Math.ceil(total / threads);
@@ -13,37 +15,15 @@ function partSize(total, threads, index) {
   return Math.max(0, end - start + 1);
 }
 
-async function mergeParts(parts, dest) {
-  const out = fs.createWriteStream(dest);
-  let outError = null;
-  out.on('error', (err) => { outError = err; });
-  try {
-    for (const part of parts) {
-      if (outError) throw outError;
-      const reader = fs.createReadStream(part);
-      try {
-        for await (const chunk of reader) {
-          if (outError) throw outError;
-          if (!out.write(chunk)) await new Promise((resolve, reject) => {
-            const onDrain = () => { out.removeListener('error', onError); resolve(); };
-            const onError = (err) => { out.removeListener('drain', onDrain); reject(err); };
-            out.once('drain', onDrain);
-            out.once('error', onError);
-          });
-        }
-      } finally {
-        reader.destroy();
-      }
-    }
-    if (outError) throw outError;
-    out.end();
-    await finished(out);
-  } catch (err) {
-    out.destroy();
-    try { await finished(out); } catch (_) { /* ignore */ }
-    throw outError || err;
+// keepRange=true：保留 .part0..part{keepCount-1}（分片续传），清理单个 .part 与多余线程的分片；
+// keepRange=false：保留单个 .part（普通续传），清理所有 .part0..partN
+function cleanStaleParts(dest, keepCount, keepRange) {
+  if (keepRange) {
+    removeQuiet(`${dest}.part`);
+    for (let i = keepCount; i < MAX_THREADS; i += 1) removeQuiet(`${dest}.part${i}`);
+  } else {
+    for (let i = 0; i < MAX_THREADS; i += 1) removeQuiet(`${dest}.part${i}`);
   }
-  parts.forEach((part) => fs.rmSync(part, { force: true }));
 }
 
 class HttpDownloader {
@@ -57,10 +37,11 @@ class HttpDownloader {
     const total = info.length || 0;
     onProgress(0, total);
 
-    const threads = Math.max(1, Math.min(16, Number(settings.threadsPerTask) || 4));
+    const threads = Math.max(1, Math.min(MAX_THREADS, Number(settings.threadsPerTask) || 4));
     const canRange = info.ranges && total > 1024 * 1024;
 
     if (canRange) {
+      cleanStaleParts(dest, threads, true);
       const progress = new Array(threads).fill(0);
       const parts = [];
       for (let i = 0; i < threads; i += 1) {
@@ -106,8 +87,10 @@ class HttpDownloader {
         progress[i] = existing + result.bytes;
         onProgress(progress.reduce((a, b) => a + b, 0), total);
       }
-      await mergeParts(parts, dest);
+      await mergeFilesToFile(parts, dest);
+      parts.forEach(removeQuiet);
     } else {
+      cleanStaleParts(dest, 0, false);
       const partPath = `${dest}.part`;
       let existing = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
       if (total > 0 && existing > total) {

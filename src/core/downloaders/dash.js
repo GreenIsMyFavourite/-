@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { XMLParser } = require('fast-xml-parser');
 const { fetchText, fetchBuffer } = require('../net');
-const { ensureDir, resolveUrl, toPosix, runFfmpeg } = require('../utils');
+const {
+  ensureDir, resolveUrl, toPosix, runFfmpeg, removeQuiet, mergeFilesToFile, PauseError,
+} = require('../utils');
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -173,10 +175,10 @@ function chooseRepresentations(reps, preferredIndex) {
   return chosen;
 }
 
-async function fetchPart(url, ctx) {
+async function fetchPart(url, ctx, signal) {
   return fetchBuffer(url, {
     headers: ctx.requestHeaders || {},
-    signal: ctx.signal,
+    signal: signal || ctx.signal,
     timeoutMs: Math.max(ctx.timeoutMs * 10, 120000),
     limiter: ctx.limiter,
   });
@@ -188,59 +190,50 @@ async function downloadRepresentation(item, mpd, ctx, tempDir, tag, progress) {
   const urls = [...init, ...media];
   const files = urls.map((_, index) => path.join(tempDir, `${tag}_${String(index).padStart(5, '0')}.m4s`));
 
+  // 任一 worker 失败/暂停/取消时中止同批其他请求，并等所有 worker 退出后再继续
+  const local = new AbortController();
+  const relay = () => local.abort(ctx.signal.reason);
+  if (ctx.signal.aborted) relay();
+  else ctx.signal.addEventListener('abort', relay, { once: true });
+  let failed = null;
+  const stop = (err) => { if (!failed) failed = err; local.abort(err); };
   let cursor = 0;
   const worker = async () => {
-    while (cursor < urls.length && !ctx.signal.aborted) {
+    while (cursor < urls.length && !local.signal.aborted) {
       const index = cursor;
       cursor += 1;
-      await ctx.waitFn();
-      ctx.check();
-      const file = files[index];
-      if (fs.existsSync(file) && fs.statSync(file).size > 0) {
+      try {
+        await ctx.waitFn();
+        ctx.check();
+        const file = files[index];
+        if (fs.existsSync(file) && fs.statSync(file).size > 0) {
+          progress.bytes += fs.statSync(file).size;
+        } else {
+          const buf = await fetchPart(urls[index], ctx, local.signal);
+          if (local.signal.aborted) return;
+          fs.writeFileSync(file, buf);
+          progress.bytes += buf.length;
+        }
         progress.done += 1;
-      } else {
-        const buf = await fetchPart(urls[index], ctx);
-        fs.writeFileSync(file, buf);
-        progress.done += 1;
+        ctx.onPiece(progress.done, progress.total);
+        ctx.onProgress(progress.bytes, 0);
+      } catch (err) {
+        stop(err);
+        return;
       }
-      ctx.onPiece(progress.done, progress.total);
-      ctx.onProgress(progress.done, progress.total);
     }
   };
-  const threads = Math.max(1, Math.min(16, Number(ctx.settings.threadsPerTask) || 4));
-  await Promise.all(Array.from({ length: Math.min(threads, urls.length) }, worker));
+  try {
+    const threads = Math.max(1, Math.min(16, Number(ctx.settings.threadsPerTask) || 4));
+    await Promise.all(Array.from({ length: Math.min(threads, urls.length) }, worker));
+  } finally {
+    ctx.signal.removeEventListener('abort', relay);
+  }
+  if (failed) throw failed;
   ctx.check();
 
   const merged = path.join(tempDir, `${tag}.mp4`);
-  const out = fs.createWriteStream(merged);
-  let outError = null;
-  out.on('error', (err) => { outError = err; });
-  try {
-    for (const file of files) {
-      if (outError) throw outError;
-      const reader = fs.createReadStream(file);
-      try {
-        for await (const chunk of reader) {
-          if (outError) throw outError;
-          if (!out.write(chunk)) await new Promise((resolve, reject) => {
-            const onDrain = () => { out.removeListener('error', onError); resolve(); };
-            const onError = (err) => { out.removeListener('drain', onDrain); reject(err); };
-            out.once('drain', onDrain);
-            out.once('error', onError);
-          });
-        }
-      } finally {
-        reader.destroy();
-      }
-    }
-    if (outError) throw outError;
-    out.end();
-    await require('node:stream/promises').finished(out);
-  } catch (err) {
-    out.destroy();
-    try { await require('node:stream/promises').finished(out); } catch (_) { /* ignore */ }
-    throw outError || err;
-  }
+  await mergeFilesToFile(files, merged);
   return merged;
 }
 
@@ -257,38 +250,44 @@ class DashDownloader {
     const chosen = chooseRepresentations(reps, Number(task.variantIndex));
     if (ctx.onVariant) ctx.onVariant(chosen.map((item) => ({ id: item.id, bandwidth: item.bandwidth, mime: item.mime })));
 
-    const totalSegments = chosen.reduce((sum, item) => {
-      const { init, media } = buildSegmentUrls(item, mpd);
-      return sum + init.length + media.length;
-    }, 0);
-    const progress = { done: 0, total: totalSegments };
-    ctx.onPiece(0, totalSegments);
-    ctx.onProgress(0, totalSegments);
-
     const tempDir = `${dest}.dash`;
     ensureDir(tempDir);
-    const mergedFiles = [];
-    for (let i = 0; i < chosen.length; i += 1) {
-      const tag = chosen[i].mime.startsWith('audio/') ? 'audio' : 'video';
-      // eslint-disable-next-line no-await-in-loop
-      mergedFiles.push(await downloadRepresentation(chosen[i], mpd, ctx, tempDir, tag, progress));
-    }
+    try {
+      const totalSegments = chosen.reduce((sum, item) => {
+        const { init, media } = buildSegmentUrls(item, mpd);
+        return sum + init.length + media.length;
+      }, 0);
+      const progress = { done: 0, total: totalSegments, bytes: 0 };
+      ctx.onPiece(0, totalSegments);
+      ctx.onProgress(0, 0);
 
-    await ctx.waitFn();
-    ctx.check();
-    if (mergedFiles.length >= 2) {
-      const args = ['-y'];
-      mergedFiles.forEach((file) => args.push('-i', toPosix(file)));
-      args.push('-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-movflags', '+faststart', toPosix(dest));
-      await runFfmpeg(args, ctx.ffmpegPath, ctx.signal);
-    } else {
-      await runFfmpeg(['-y', '-i', toPosix(mergedFiles[0]), '-c', 'copy', '-movflags', '+faststart', toPosix(dest)], ctx.ffmpegPath, ctx.signal);
-    }
+      const mergedFiles = [];
+      for (let i = 0; i < chosen.length; i += 1) {
+        const tag = chosen[i].mime.startsWith('audio/') ? 'audio' : 'video';
+        // eslint-disable-next-line no-await-in-loop
+        mergedFiles.push(await downloadRepresentation(chosen[i], mpd, ctx, tempDir, tag, progress));
+      }
 
-    fs.rmSync(tempDir, { recursive: true, force: true });
-    const size = fs.statSync(dest).size;
-    ctx.onProgress(size, size);
-    ctx.onPiece(totalSegments, totalSegments);
+      await ctx.waitFn();
+      ctx.check();
+      if (mergedFiles.length >= 2) {
+        const args = ['-y'];
+        mergedFiles.forEach((file) => args.push('-i', toPosix(file)));
+        args.push('-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-movflags', '+faststart', toPosix(dest));
+        await runFfmpeg(args, ctx.ffmpegPath, ctx.signal);
+      } else {
+        await runFfmpeg(['-y', '-i', toPosix(mergedFiles[0]), '-c', 'copy', '-movflags', '+faststart', toPosix(dest)], ctx.ffmpegPath, ctx.signal);
+      }
+
+      removeQuiet(tempDir);
+      const size = fs.statSync(dest).size;
+      ctx.onProgress(size, size);
+      ctx.onPiece(totalSegments, totalSegments);
+    } catch (err) {
+      // 暂停时保留已下载分片以便续传；取消/失败则清理临时目录，避免分片长期占用磁盘
+      if (!(err instanceof PauseError)) removeQuiet(tempDir);
+      throw err;
+    }
   }
 }
 

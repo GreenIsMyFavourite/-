@@ -229,5 +229,6 @@ server.listen(0, '127.0.0.1', async () => {
   const passed = allOk && historyOk && pluginAnalyzeOk && negativeOk && negativeCookieOk;
   console.log(passed ? '\nSMOKE TEST PASSED' : '\nSMOKE TEST FAILED');
   server.close();
+  try { fs.rmSync(root, { recursive: true, force: true }); } catch (_) { /* ignore */ }
   process.exit(passed ? 0 : 1);
 });

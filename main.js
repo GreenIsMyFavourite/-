@@ -48,7 +48,10 @@ let clipboardTimer = null;
 let toolsRefresh = null;
 
 function send(channel, payload) {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    if (!mainWindow.webContents.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  } catch (_) { /* 窗口关闭瞬间发送失败不影响主流程 */ }
 }
 
 // 同时发给主窗口与网页嗅探窗口（工具栏）
@@ -81,26 +84,35 @@ function focusMainOnSniff() {
 }
 
 function notify(title, body) {
-  if (!Notification.isSupported() || !store.settings.notifyOnComplete) return;
+  if (!Notification.isSupported() || !store || !store.settings.notifyOnComplete) return;
   const text = String(body || '').length > 140 ? `${String(body).slice(0, 137)}…` : String(body || '');
   try { new Notification({ title, body: text }).show(); } catch (_) { /* ignore */ }
 }
 
 const defaultDispatcher = getGlobalDispatcher();
 let currentProxy = '';
+let activeProxyAgent = null;
 
 function applyProxy(proxyUrl) {
   const url = String(proxyUrl || '').trim();
   if (url === currentProxy) return;
+  const previousAgent = activeProxyAgent;
   try {
     if (url) {
-      setGlobalDispatcher(new ProxyAgent(url));
+      const agent = new ProxyAgent(url);
+      setGlobalDispatcher(agent);
+      activeProxyAgent = agent;
       log('INFO', `代理已启用：${url}`);
     } else {
       setGlobalDispatcher(defaultDispatcher);
+      activeProxyAgent = null;
       log('INFO', '代理已关闭');
     }
     currentProxy = url;
+    // 关闭旧代理连接池，避免频繁切换代理时残留连接
+    if (previousAgent && typeof previousAgent.close === 'function') {
+      try { Promise.resolve(previousAgent.close()).catch(() => { /* ignore */ }); } catch (_) { /* ignore */ }
+    }
   } catch (err) {
     log('ERROR', `代理配置无效（${url}）：${err.message}`);
   }
@@ -188,7 +200,11 @@ function bindIpc() {
     const result = manager.updateSettings(settings);
     applyProxy(result.proxyUrl);
     nativeTheme.themeSource = result.theme === 'light' ? 'light' : (result.theme === 'system' ? 'system' : 'dark');
-    try { await refreshTools(); } catch (err) { log('WARN', `刷新工具状态失败：${err.message}`); }
+    try {
+      // 若检测正在进行，等它结束后按新设置重新检测一次，避免返回旧设置下的结果
+      if (toolsRefresh) await toolsRefresh.catch(() => { /* ignore */ });
+      await refreshTools();
+    } catch (err) { log('WARN', `刷新工具状态失败：${err.message}`); }
     if (sniffer) sniffer.emitState();
     if (sniffer) await sniffer.applyProxy();
     return { ...result, _tools: tools.cache };
@@ -322,7 +338,9 @@ function bindIpc() {
     try {
       log('INFO', '开始安装 / 更新 yt-dlp');
       const info = await tools.installYtdlp((progress) => send('tool-progress', progress));
-      await refreshTools();
+      // installYtdlp 内部已重新检测全部工具并刷新 tools.cache，这里同步给下载管理器与界面即可
+      manager.setTools(tools.cache);
+      send('tool-status', tools.cache);
       log('INFO', `yt-dlp 安装完成：${info.version}`);
       return { ok: true, info };
     } catch (err) {
@@ -561,6 +579,8 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     if (clipboardTimer) { clearInterval(clipboardTimer); clipboardTimer = null; }
+    if (analyzeAbort) { try { analyzeAbort.abort(); } catch (_) { /* ignore */ } analyzeAbort = null; }
+    if (manager) { try { manager.shutdown(); } catch (_) { /* ignore */ } }
     if (sniffer) { try { sniffer.close(); } catch (_) { /* ignore */ } }
   });
 

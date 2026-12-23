@@ -310,12 +310,15 @@ function updateInstallControls() {
   }
 }
 
+let toolProgressTimer = null;
+
 function handleToolProgress(payload) {
   setInstallBars(payload);
   if (payload && payload.phase === 'done') {
     state.installing = false;
     updateInstallControls();
-    setTimeout(() => { setInstallBars(null); }, 2600);
+    if (toolProgressTimer) clearTimeout(toolProgressTimer);
+    toolProgressTimer = setTimeout(() => { toolProgressTimer = null; setInstallBars(null); }, 2600);
   } else if (payload && payload.phase === 'error') {
     state.installing = false;
     updateInstallControls();
@@ -1090,8 +1093,9 @@ function taskCardHtml(task) {
   const meta = metaText(task);
   const title = task.title || task.filename || '未命名任务';
   const subParts = [];
-  if (task.type === 'ytdlp') subParts.push(task.siteLabel || '站点视频');
-  else subParts.push(task.type.toUpperCase());
+  const type = String(task.type || '');
+  if (type === 'ytdlp') subParts.push(task.siteLabel || '站点视频');
+  else if (type) subParts.push(type.toUpperCase());
   if (task.uploader) subParts.push(task.uploader);
   if (task.formatLabel) subParts.push(task.formatLabel);
   if (task.playlistIndex) subParts.push(`第 ${task.playlistIndex} P`);
@@ -1952,10 +1956,7 @@ async function downloadSniffItems(ids) {
 
 function bindSniffEvents() {
   $('#sniffOpenBtn').addEventListener('click', openSniffer);
-  $('#sniffEmptyOpen').addEventListener('click', () => {
-    if ($('#sniffUrlInput').value.trim()) $('#sniffUrlInput').focus();
-    openSniffer();
-  });
+  $('#sniffEmptyOpen').addEventListener('click', openSniffer);
   $('#sniffUrlInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); openSniffer(); }
   });

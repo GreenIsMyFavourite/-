@@ -18,6 +18,7 @@ const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { Readable } = require('node:stream');
 const { finished } = require('node:stream/promises');
+const { writeChunk } = require('../src/core/utils');
 
 const ROOT = path.resolve(__dirname, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -92,20 +93,7 @@ async function download(url, dest, label) {
     for await (const chunk of Readable.fromWeb(response.body)) {
       if (outError) throw outError;
       received += chunk.length;
-      if (!out.write(chunk)) {
-        await new Promise((resolve, reject) => {
-          const onDrain = () => {
-            out.off('error', onError);
-            resolve();
-          };
-          const onError = (err) => {
-            out.off('drain', onDrain);
-            reject(err);
-          };
-          out.once('drain', onDrain);
-          out.once('error', onError);
-        });
-      }
+      await writeChunk(out, chunk);
       const now = Date.now();
       if (now - lastPrint > 1500) {
         lastPrint = now;
@@ -118,6 +106,7 @@ async function download(url, dest, label) {
     await finished(out);
   } catch (err) {
     try { out.destroy(); } catch (_) { /* ignore */ }
+    try { await finished(out); } catch (_) { /* ignore */ }
     fs.rmSync(tmp, { force: true });
     throw new Error(`${label} 下载中断：${(outError || err).message}`);
   }

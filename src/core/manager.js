@@ -6,7 +6,7 @@ const { EventEmitter } = require('node:events');
 const { RateLimiter } = require('./rate-limiter');
 const {
   uid, sleep, detectType, sanitizeFilename, filenameFromUrl, CancelError, PauseError,
-  stripKnownExt,
+  stripKnownExt, cleanHeaderValue,
 } = require('./utils');
 const { isCookieDbLocked, isLoginRequired } = require('./errors');
 const HttpDownloader = require('./downloaders/http');
@@ -28,10 +28,6 @@ function clampErrorRaw(value) {
   return text.length > MAX_ERROR_RAW ? `${text.slice(0, MAX_ERROR_RAW)}…` : text;
 }
 
-function cleanHeader(value) {
-  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
-}
-
 // 代理链路异常（TLS 被重置、CDN 无法经代理访问等）：用于判断是否值得改直连再试一次
 const DIRECT_FALLBACK_RE = /EOF occurred in violation of protocol|UNEXPECTED_EOF_WHILE_READING|SSL[:_ ]|TLS|Connection reset|Connection aborted|Remote end closed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timed out|Timeout|Unable to connect|ProxyError|Tunnel connection failed|getaddrinfo|ENOTFOUND|Unable to download webpage|failed to resolve|proxy/i;
 
@@ -49,11 +45,6 @@ function taskHostKey(task) {
   } catch (_) {
     return '';
   }
-}
-
-// 嗅探到的 Cookie 原样作为请求头使用；去掉换行避免头注入
-function cleanCookie(value) {
-  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
 
 class TaskController {
@@ -97,7 +88,12 @@ class TaskController {
     while (this.paused && !this.canceled) {
       await new Promise((resolve) => {
         let timer = null;
-        const done = () => { if (timer) clearTimeout(timer); resolve(); };
+        const done = () => {
+          if (timer) { clearTimeout(timer); timer = null; }
+          const index = this.waiters.indexOf(done);
+          if (index >= 0) this.waiters.splice(index, 1);
+          resolve();
+        };
         this.waiters.push(done);
         timer = setTimeout(done, 300);
       });
@@ -122,6 +118,8 @@ class DownloadManager extends EventEmitter {
     this.running = 0;
     this._batching = 0;
     this._directHosts = new Map();
+    // EventEmitter 的 'error' 事件在没有监听器时会抛出并覆盖真实任务错误（如测试/脚本直接使用 manager 时）
+    this.on('error', () => {});
     this.pruneTasks();
   }
 
@@ -171,7 +169,12 @@ class DownloadManager extends EventEmitter {
   }
 
   persist() {
-    this.store.saveTasks(this.tasks);
+    // 磁盘写入失败（如文件被短暂占用、磁盘已满）不应中断下载调度
+    try {
+      this.store.saveTasks(this.tasks);
+    } catch (err) {
+      this.emit('log', `保存任务列表失败：${err.message}`);
+    }
   }
 
   emitEvent(type, task, extra = {}) {
@@ -183,7 +186,6 @@ class DownloadManager extends EventEmitter {
   addHistory(task) {
     const record = { ...this.snapshot(task), historyId: uid(), completedAt: Date.now() };
     this.history = this.store.addHistory(record);
-    delete record._controller;
     this.emit('history', this.listHistory());
     return record;
   }
@@ -293,10 +295,10 @@ class DownloadManager extends EventEmitter {
       subLangs: input.subLangs || '',
       embedMetadata: input.embedMetadata !== false,
       embedThumbnail: Boolean(input.embedThumbnail),
-      referer: cleanHeader(input.referer),
-      userAgent: cleanHeader(input.userAgent),
+      referer: cleanHeaderValue(input.referer),
+      userAgent: cleanHeaderValue(input.userAgent),
       // 网页嗅探带入的 Cookie（下载请求头；全局 Cookie 设置仍然独立生效）
-      cookieHeader: cleanCookie(input.cookieHeader),
+      cookieHeader: cleanHeaderValue(input.cookieHeader),
       ...(customFilename ? { filename } : {}),
     };
 
@@ -469,7 +471,17 @@ class DownloadManager extends EventEmitter {
     this.emit('change', this.list());
   }
 
+  // 退出应用前中止所有进行中的任务，避免 yt-dlp / ffmpeg 子进程变成孤儿继续占用文件与网络
+  shutdown() {
+    this._shuttingDown = true;
+    for (const task of this.tasks) {
+      if (!task._controller) continue;
+      try { task._controller.cancel(); } catch (_) { /* ignore */ }
+    }
+  }
+
   schedule() {
+    if (this._shuttingDown) return;
     const max = Math.max(1, Number(this.settings.maxConcurrentTasks) || 1);
     while (this.running < max) {
       const next = this.tasks.find((task) => task.status === 'queued');
@@ -486,9 +498,9 @@ class DownloadManager extends EventEmitter {
     const taskSettings = this.settings;
     let lastProgressEmit = 0;
     // 单条任务可覆盖全局 Referer / User-Agent；内置下载器与 yt-dlp 共用
-    const referer = cleanHeader(task.referer) || cleanHeader(taskSettings.referer);
-    const userAgent = cleanHeader(task.userAgent) || cleanHeader(taskSettings.userAgent);
-    const cookieHeader = cleanCookie(task.cookieHeader);
+    const referer = cleanHeaderValue(task.referer) || cleanHeaderValue(taskSettings.referer);
+    const userAgent = cleanHeaderValue(task.userAgent) || cleanHeaderValue(taskSettings.userAgent);
+    const cookieHeader = cleanHeaderValue(task.cookieHeader);
     const requestHeaders = {
       ...(userAgent ? { 'User-Agent': userAgent } : {}),
       ...(referer ? { Referer: referer } : {}),
@@ -608,8 +620,6 @@ class DownloadManager extends EventEmitter {
     task.outputs = [];
     this.emitEvent('status', task);
 
-    const ctx = this.makeContext(task, controller);
-    const Downloader = DOWNLOADERS[task.type];
     const maxAttempts = Math.max(1, Number(this.settings.retryCount) + 1);
     let lastError = null;
     const proxyUrl = String(this.settings.proxyUrl || '').trim();
@@ -618,6 +628,9 @@ class DownloadManager extends EventEmitter {
     if (proxyUrl && hostKey && this._directHosts.get(hostKey) === proxyUrl) task._noProxy = true;
 
     try {
+      const ctx = this.makeContext(task, controller);
+      const Downloader = DOWNLOADERS[task.type];
+      if (!Downloader) throw Object.assign(new Error(`无法识别的下载类型：${task.type || '空'}`), { retryable: false });
       let attempt = 0;
       while (attempt < maxAttempts) {
         attempt += 1;
@@ -717,11 +730,15 @@ class DownloadManager extends EventEmitter {
       delete task._noCookie;
       delete task._emitProgress;
       delete task._samples;
-      this.running -= 1;
+      this.running = Math.max(0, this.running - 1);
       this.pruneTasks(task.id);
       this.persist();
-      // 任务可能在下载过程中被移除，此时不再广播状态，避免渲染进程把已移除的任务重新加回列表
-      if (this.tasks.includes(task)) this.emitEvent('status', task);
+      try {
+        // 任务可能在下载过程中被移除，此时不再广播状态，避免渲染进程把已移除的任务重新加回列表
+        if (this.tasks.includes(task)) this.emitEvent('status', task);
+      } catch (err) {
+        this.emit('log', `广播任务状态失败：${err.message}`);
+      }
       this.schedule();
     }
   }

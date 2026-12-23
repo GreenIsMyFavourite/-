@@ -6,7 +6,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node test/sniffer-naming.test.js && node test/page-title.test.js && node test/cookie-fallback.test.js && node test/smoke-test.js",
+    "test": "node test/sniffer-naming.test.js && node test/page-title.test.js && node test/cookie-fallback.test.js && node test/locked-cookie.test.js && node test/smoke-test.js",
     "make:icon": "node scripts/make-icon.js",
     "prepare:tools": "node scripts/prepare-tools.js",
     "update:tools": "node scripts/update-tools.js",
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.1",
+    "koffi": "^3.5.1",
     "undici": "^7.30.5"
   },
   "devDependencies": {
@@ -38,6 +39,10 @@
       "renderer/**/*",
       "build/icon.ico",
       "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**/*",
+      "node_modules/@koromix/**/*"
     ],
     "extraResources": [
       {

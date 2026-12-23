@@ -5,6 +5,7 @@ const {
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { Store } = require('./src/core/store');
 const { DownloadManager } = require('./src/core/manager');
@@ -54,6 +55,21 @@ function send(channel, payload) {
 function sendAll(channel, payload) {
   send(channel, payload);
   if (sniffer) sniffer.sendToWindow(channel, payload);
+}
+
+// 清理异常退出遗留的 Cookie 临时副本（正常流程在解析/下载结束后立即删除）
+function cleanupStaleCookieSnapshots() {
+  try {
+    const tmp = os.tmpdir();
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const name of fs.readdirSync(tmp)) {
+      if (!name.startsWith('omnigrab-ck-')) continue;
+      const full = path.join(tmp, name);
+      try {
+        if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
+      } catch (_) { /* ignore */ }
+    }
+  } catch (_) { /* ignore */ }
 }
 
 function focusMainOnSniff() {
@@ -266,6 +282,7 @@ function bindIpc() {
       }
       if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
       if (data.cookieSkipped) log('WARN', `解析 ${url} 时浏览器 Cookie 数据库被占用，已自动跳过浏览器 Cookie 重试`);
+      if (data.cookieExtracted) log('INFO', `解析 ${url} 时浏览器正在占用 Cookie 数据库，已直接读取句柄副本（无需关闭浏览器）`);
       log('INFO', `解析成功：${data.title}（${data.isPlaylist ? `${data.entryCount} 项列表` : `${data.maxHeight || '?'}P`}）`);
       return { ok: true, data };
     } catch (err) {
@@ -499,6 +516,7 @@ if (!app.requestSingleInstanceLock()) {
         newDir: app.getPath('userData'),
       });
     initLogger(app.getPath('userData'));
+    cleanupStaleCookieSnapshots();
     log('INFO', `万能抓取（OmniGrab） ${app.getVersion()} 启动`);
     if (portableDataDir) log('INFO', `便携数据模式：${portableDataDir}`);
     if (migration.migrated) log('INFO', `已从旧版数据目录迁移：${migration.copied.join('、')} → ${migration.newDir}`);

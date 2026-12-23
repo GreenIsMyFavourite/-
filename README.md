@@ -20,7 +20,7 @@
 | 下载历史 | 自动保存已完成记录（上限 500 条）；搜索、按站点筛选；重新下载（沿用当时的请求参数）、打开文件 / 目录、删除单条、清空；导出 CSV（带 BOM，Excel 可直接打开）/ JSON |
 | 剪贴板监控 | 打开窗口时自动识别剪贴板里的链接，在底部提示条一键解析（可在设置关闭） |
 | 工具管理 | 自动检测 yt-dlp / FFmpeg / Deno（自定义路径 → 应用数据目录 → 应用内置 → 项目内置 → 系统 PATH）；支持路径测试与 yt-dlp 一键安装 / 更新（官方 release 下载到应用数据目录）；支持 yt-dlp 第三方提取器插件目录 |
-| 网络与 Cookie | 代理（HTTP / SOCKS5）、Cookie 文件（Netscape 格式）或读取浏览器 Cookie（Edge / Chrome / Firefox / Brave 等），可对单条任务覆盖；支持全局与单条任务的 Referer / User-Agent 覆盖（内置下载器与 yt-dlp 共用） |
+| 网络与 Cookie | 代理（HTTP / SOCKS5）、Cookie 文件（Netscape 格式）或读取浏览器 Cookie（Edge / Chrome / Firefox / Brave 等），可对单条任务覆盖；Chrome 系浏览器运行时会自动用句柄复制读取被锁定的 Cookie 数据库，无需关闭浏览器；支持全局与单条任务的 Referer / User-Agent 覆盖（内置下载器与 yt-dlp 共用） |
 | 直链与批量 | 弹窗中手动选择类型：HTTP 直链（原生多线程分片下载）、HLS (m3u8)、DASH (mpd)、yt-dlp 站点 / 通用；支持一次粘贴多个链接或指定 `urls.txt`（yt-dlp `-a`）批量添加 |
 | 网页嗅探 | 内置浏览窗口（独立持久会话）+ 网络请求监听：自动抓取页面实际加载的 `.m3u8` / `.mpd` / `.mp4` / `.webm` / `.flv` / 音频直链以及按 `Content-Type` 识别的无扩展名媒体流；列表实时展示类型、大小、来源页面与 Referer，自动带上当前页面的 Referer / User-Agent / Cookie 交给内置 HTTP / HLS / DASH 下载器；支持按类型筛选、单条或勾选批量下载、复制链接、移除 / 清空 |
 | 其他 | 全局限速、失败自动重试、超时设置、完成 / 失败系统通知、运行日志、深浅色主题、设置项搜索 |
@@ -119,9 +119,10 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
   - Cookie 文件：Netscape 格式 `cookies.txt`，传给 `--cookies`
   - 从浏览器自动读取：选择浏览器与配置名称，传给 `--cookies-from-browser`
 - 单条任务可在首页「Cookie」下拉中覆盖全局设置。
-- 浏览器运行时会锁住 Cookie 数据库（yt-dlp 报 `Could not copy Chrome cookie database`）：解析与下载阶段都会自动改为**不带 Cookie** 重试一次（公开视频不受影响），界面会提示已跳过浏览器 Cookie。
-  - 若跳过 Cookie 后站点又要求登录（例如 YouTube 对代理 IP 返回 `Sign in to confirm you're not a bot`），解析时会弹窗询问是否**关闭浏览器后重试**：确认后会结束对应浏览器进程（Windows：Edge / Chrome / Brave / Opera / Vivaldi / Firefox），释放 Cookie 数据库并自动重新解析，成功后界面会提示已读取登录 Cookie。
-  - 取消弹窗或关闭失败时，请手动完全退出浏览器（含后台进程）再点「重新解析」，或改用浏览器插件导出的 `cookies.txt`（「设置 → 网络与 Cookie → Cookie 文件」）；下载阶段遇到同样情况也会在任务错误中说明。
+- 浏览器运行时（Edge / Chrome / Brave / Chromium / Vivaldi）会独占锁定 Cookie 数据库（yt-dlp 报 `Could not copy Chrome cookie database`）：
+  - **无需关闭浏览器**：解析与下载阶段检测到数据库被占用时，会通过内核句柄复制（`NtQuerySystemInformation` → `DuplicateHandle` → `ReadFile`，普通用户权限）读取浏览器进程已打开的 Cookies 文件，连同 `Local State` 写入临时 profile 交给 yt-dlp，解析/下载结束后立即删除（启动时也会清理异常退出遗留超过 1 小时的临时副本）。不支持的浏览器（如 Opera）或读取失败时仍可正常回退。
+  - 若确实无法读取 Cookie 并跳过后站点要求登录（例如 YouTube 对代理 IP 返回 `Sign in to confirm you're not a bot`），解析时会弹窗询问是否**关闭浏览器后重试**；确认后结束对应浏览器进程、释放数据库并自动重新解析。取消或关闭失败时请手动完全退出浏览器后再点「重新解析」，或改用浏览器插件导出的 `cookies.txt`（「设置 → 网络与 Cookie → Cookie 文件」）。
+  - 若读到的是旧 Cookie（未在浏览器中登录对应站点），仍会提示需要登录；请先在浏览器里登录该站点再解析。
 
 ## 扩展支持：yt-dlp 未覆盖的站点
 
@@ -213,7 +214,7 @@ Partitions/sniffer/  网页嗅探窗口的独立会话数据（Cookie、缓存�
 ## 测试与打包
 
 ```bash
-npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + Cookie 回退测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
+npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + Cookie 回退测试 + 句柄读取单元测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
 node test/smoke-test.js
 npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（256px 为 PNG 帧，更小尺寸为 BMP 帧，确保 exe 与窗口图标被 Windows 正确识别；纯 Node 实现，无额外依赖）
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe
@@ -238,6 +239,7 @@ src/core/ytdlp.js              yt-dlp 参数封装、解析输出归一化、预
 src/core/tools.js              工具检测（yt-dlp / ffmpeg / deno）与 yt-dlp 安装
 src/core/errors.js             yt-dlp 错误 → 中文友好提示
 src/core/browser.js            浏览器进程识别与经确认后的关闭（释放被占用的 Cookie 数据库）
+src/core/locked-cookie.js      句柄复制读取运行中浏览器被锁定的 Cookies 数据库（koffi FFI，无需关闭浏览器）
 src/core/store.js              配置、任务、历史持久化
 src/core/net.js                原生下载网络层（限速 / 续传）
 src/core/downloaders/          HTTP / HLS / DASH / yt-dlp 下载器
@@ -252,6 +254,7 @@ build/icon.png|icon.ico|icon.svg  应用图标（源文件与矢量版）
 test/smoke-test.js             本地冒烟测试
 test/page-title.test.js        页面主标题提取单元测试
 test/cookie-fallback.test.js   浏览器 Cookie 被占用时的识别、跳过 Cookie 参数与关闭浏览器辅助测试
+test/locked-cookie.test.js     句柄复制读取被占用 Cookie 数据库的路径与布局单元测试
 bin/yt-dlp.exe                 内置 yt-dlp（独立版）
 bin/deno.exe                   内置 Deno
 bin/ffmpeg.exe / ffprobe.exe   内置 FFmpeg / FFprobe

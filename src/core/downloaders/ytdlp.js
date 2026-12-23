@@ -11,6 +11,7 @@ const {
   appendNetworkArgs, appendPluginArgs, appendJsRuntimeArgs, ffmpegLocation, buildCapSelector,
 } = require('../ytdlp');
 const { friendlyError, extractErrorRaw } = require('../errors');
+const { createCookieSnapshot } = require('../locked-cookie');
 
 const PROG_PREFIX = '__PROG__|';
 const DONE_PREFIX = '__DONE__|';
@@ -87,12 +88,25 @@ function buildDownloadArgs(ctx) {
 
   appendPluginArgs(args, settings);
   appendJsRuntimeArgs(args, tools);
-  appendNetworkArgs(args, settings, task._noCookie ? 'none' : task.cookieMode, {
-    referer: task.referer || undefined,
-    userAgent: task.userAgent || undefined,
-    proxy: task._noProxy ? null : undefined,
-    cookies: task._noCookie ? false : undefined,
-  });
+  // 浏览器正在运行并锁住 Cookie 数据库时，直接读取句柄复制品供 yt-dlp 使用（无需关闭浏览器）
+  let cookieSnapshot = null;
+  const effectiveCookieMode = task.cookieMode && task.cookieMode !== 'inherit'
+    ? task.cookieMode : settings.cookieMode;
+  if (!task._noCookie && effectiveCookieMode === 'browser') {
+    cookieSnapshot = createCookieSnapshot(settings);
+  }
+  try {
+    appendNetworkArgs(args, settings, task._noCookie ? 'none' : task.cookieMode, {
+      referer: task.referer || undefined,
+      userAgent: task.userAgent || undefined,
+      proxy: task._noProxy ? null : undefined,
+      cookies: task._noCookie ? false : undefined,
+      cookieProfile: cookieSnapshot ? cookieSnapshot.profilePath : undefined,
+    });
+  } catch (err) {
+    if (cookieSnapshot) cookieSnapshot.cleanup();
+    throw err;
+  }
   // 网页嗅探带入的 Cookie（yt-dlp 支持 --add-headers 传递 Cookie 头）
   if (task.cookieHeader) args.push('--add-headers', `Cookie: ${task.cookieHeader}`);
 
@@ -105,7 +119,7 @@ function buildDownloadArgs(ctx) {
   if (task.urlsFile) args.push('-a', task.urlsFile);
   else args.push(task.url);
 
-  return { args, dir, exe };
+  return { args, dir, exe, cleanup: cookieSnapshot ? cookieSnapshot.cleanup : null };
 }
 
 function parseNumber(value) {
@@ -126,7 +140,7 @@ class YtdlpDownloader {
       err.retryable = false;
       throw err;
     }
-    const { args, dir, exe } = prepared;
+    const { args, dir, exe, cleanup: cleanupCookies } = prepared;
     ensureDir(dir);
 
     return new Promise((resolve, reject) => {
@@ -134,6 +148,7 @@ class YtdlpDownloader {
       try {
         child = spawn(exe, args, { windowsHide: true });
       } catch (err) {
+        if (cleanupCookies) { try { cleanupCookies(); } catch (_) { /* ignore */ } }
         const error = new Error(`无法启动 yt-dlp（${exe}）：${err.message}。请到「设置 → 工具」检查安装状态`);
         error.retryable = false;
         reject(error);
@@ -155,6 +170,7 @@ class YtdlpDownloader {
         if (settled) return;
         settled = true;
         cleanup();
+        if (cleanupCookies) { try { cleanupCookies(); } catch (_) { /* ignore */ } }
         if (rl) { try { rl.close(); } catch (_) { /* ignore */ } }
         if (err) reject(err);
         else resolve();

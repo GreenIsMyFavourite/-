@@ -53,7 +53,7 @@ function writeUsage(folder, pkg, tools) {
     `- FFmpeg / FFprobe ${ffmpegVersion}（含全部依赖 DLL）`,
     `- Deno ${denoVersion}（yt-dlp 解析站点脚本所需）`,
     '- Electron 运行时与全部 Node.js 依赖',
-    '- 第三方组件遵循各自开源许可：yt-dlp（Unlicense）、FFmpeg / FFprobe（GPL v3，源码见 ffmpeg.org）、Deno（MIT）、Electron（MIT）',
+    '- 第三方组件遵循各自开源许可：yt-dlp（Unlicense）、FFmpeg / FFprobe（GPL v3，源码见 ffmpeg.org）、Deno（MIT）、Electron（MIT）、koffi（MIT）',
     '',
     '【数据保存位置】',
     '- 默认：设置、历史记录、日志、插件、嗅探登录态保存在 %APPDATA%\\OmniGrab（与同机开发版/安装版共用）。',

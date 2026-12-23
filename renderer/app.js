@@ -50,7 +50,7 @@ const state = {
   history: [],
   settings: {},
   tools: {},
-  version: '2.9.0',
+  version: '2.9.1',
   theme: 'dark',
   pendingTheme: null,
   filter: 'all',
@@ -2279,7 +2279,7 @@ async function init() {
     history: (boot.missing && boot.missing.history) || {},
   };
   state.tools = boot.tools || {};
-  state.version = boot.version || '2.9.0';
+  state.version = boot.version || '2.9.1';
   state.theme = state.settings.theme || 'dark';
   applyTheme(state.theme);
   initHomeFromSettings(true);

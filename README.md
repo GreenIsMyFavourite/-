@@ -58,17 +58,26 @@ npm run build:portable   # 生成 dist/OmniGrab-<版本>-win-x64/ 与同名 zip
 
 ```bash
 npm run update:tools                    # 检查 bin/ 工具是否落后于官方最新版，只更新有变化的（加 -- --check 仅检查）
-npm run release                         # 默认流程：更新工具 → 升 patch 版本 → 重新打包便携版 + zip + SHA256
+npm run release                         # 默认流程：更新工具 → 升 patch 版本 → 打包 → 提交推送 → 发布 GitHub Release
 npm run release -- --bump minor         # 功能更新时升 minor（支持 patch / minor / major）
 npm run release -- --version 2.5.0      # 指定新版本号
 npm run release -- --skip-tools         # 跳过工具更新，只升版本打包
 npm run release -- --no-bump            # 版本号不变，重新打当前版本
+npm run release -- --no-publish         # 只本地打包：不提交/推送 Git，也不上传 GitHub Release
+npm run release -- --publish-only       # 不重新打包：提交版本号、推送并把现有 zip 上传到 GitHub Release（上传失败后重试）
+npm run release -- --notes "更新说明"    # 附加到 GitHub Release 说明顶部（后面自动追加变更列表）
 npm run release -- --check-tools        # 只检查工具是否有新版，不打包
 ```
 
 - 工具版本来源：yt-dlp 取 GitHub Release 最新稳定版（用 `SHA2-256SUMS` 校验）；Deno 取 GitHub Release 最新稳定版（优先 `dl.deno.land` 官方镜像，用 `.sha256sum` 校验）；FFmpeg / FFprobe 取 npm `@seankit/ffmpeg-win32-x64` / `@seankit/ffprobe-win32-x64` 最新版（校验 npm integrity）。
 - 只下载并替换版本有变化的工具；检查最新版本失败（如断网）会保留现有内置版本并给出警告，下载/校验/替换失败则直接报错退出。
 - 发版脚本会同步更新 `package.json`、`package-lock.json`、`renderer/app.js`、`renderer/index.html` 中的版本号；打包失败会自动回滚版本号文件（已更新的工具保留在 `bin/`）。打包成功后额外生成 `dist/OmniGrab-<版本>-win-x64.zip.sha256`。
+- **GitHub Release 发布（默认开启）**：
+  - 开始前要求工作区干净（代码改动需先 `git add -A && git commit -m "..." && git push`），避免把未提交的代码发布出去；仅允许脚本随后修改的版本号文件。
+  - 打包完成后自动提交版本号改动 `chore(release): vX.Y.Z`，推送当前分支到 `origin`，再创建 GitHub Release（标签 `vX.Y.Z`、标题 `OmniGrab vX.Y.Z`）并上传 `OmniGrab-<版本>-win-x64.zip` 与 `.sha256` 附件；已存在的 Release 会复用并替换同名附件，说明中自动附加变更列表。
+  - 仓库地址取自 `git remote origin`（支持 https/ssh；可用环境变量 `GITHUB_REPOSITORY=owner/repo` 覆盖）。凭据优先读取环境变量 `GITHUB_TOKEN` / `GH_TOKEN`（需对仓库有 Contents 读写权限），其次使用本机 Git 凭据管理器。
+  - 提交/推送或上传失败时源码与打包产物都会保留，修复后可执行 `npm run release -- --publish-only` 直接重试发布/上传，无需重新打包。
+  - 加 `--no-publish` 或 `--no-zip` 时只做本地打包，不改动 Git、不上传 Release。
 - `dist/` 中旧版本产物不会自动删除，可按需手动清理。
 
 ## 使用流程
@@ -208,11 +217,11 @@ npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（纯
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe
 npm run update:tools      # 检查并更新 bin/ 内置工具到最新版（-- --check 仅检查）
 npm run build:portable    # 生成免安装便携目录 dist/OmniGrab-<版本>-win-x64/ 与同名 zip
-npm run release           # 一键发版：更新工具 → 升版本号 → 便携打包 + zip + SHA256（详见上方说明）
+npm run release           # 一键发版：更新工具 → 升版本号 → 便携打包 + zip + SHA256 → 提交推送 → 发布 GitHub Release
 npm run build:nsis        # 可选：生成 Windows NSIS 安装包
 ```
 
-冒烟测试优先使用 PATH 中的 `ffmpeg` / `ffprobe`；yt-dlp 使用项目内置的 `bin/yt-dlp.exe`。便携版打包脚本见 `scripts/build-portable.js`，依赖准备与校验见 `scripts/prepare-tools.js`，工具更新见 `scripts/update-tools.js`，一键发版见 `scripts/release.js`。
+冒烟测试优先使用 PATH 中的 `ffmpeg` / `ffprobe`；yt-dlp 使用项目内置的 `bin/yt-dlp.exe`。便携版打包脚本见 `scripts/build-portable.js`，依赖准备与校验见 `scripts/prepare-tools.js`，工具更新见 `scripts/update-tools.js`，一键发版见 `scripts/release.js`，GitHub Release 发布见 `scripts/github-release.js`。
 
 ## 目录结构
 
@@ -232,7 +241,8 @@ src/core/logger.js             运行日志
 scripts/prepare-tools.js       便携版依赖准备：把 yt-dlp / Deno / FFmpeg / ffprobe 放入 bin/
 scripts/update-tools.js        检查并更新 bin/ 内置工具到官方最新版（带哈希/完整性校验）
 scripts/build-portable.js      便携版打包：electron-builder dir → 重命名 → 使用说明 → zip
-scripts/release.js             一键发版：更新工具 → 升版本号 → 打包 → 生成 SHA256 校验文件
+scripts/release.js             一键发版：更新工具 → 升版本号 → 打包 → 生成 SHA256 → 提交推送 → 发布 GitHub Release
+scripts/github-release.js      GitHub Release 辅助：仓库/凭据解析、创建或复用 Release、流式上传附件
 scripts/make-icon.js           生成应用图标（PNG / ICO）
 build/icon.png|icon.ico        应用图标
 test/smoke-test.js             本地冒烟测试

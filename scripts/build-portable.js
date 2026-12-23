@@ -72,6 +72,27 @@ function writeUsage(folder, pkg, tools) {
   fs.writeFileSync(path.join(folder, README_NAME), `\uFEFF${text}`, 'utf8');
 }
 
+/** 重命名目录并容忍杀毒软件短暂占用（Windows 下刚生成的 exe 常被扫描导致 EPERM） */
+function moveDirWithRetry(from, to) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 8; attempt += 1) {
+    try {
+      fs.rmSync(to, { recursive: true, force: true });
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      lastError = err;
+      if (!['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'].includes(err.code)) break;
+      if (attempt < 8) {
+        const waitSeconds = Math.min(attempt, 5);
+        log(`重命名目录时文件被占用（${err.code}），${waitSeconds} 秒后重试（${attempt}/8）…`);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitSeconds * 1000);
+      }
+    }
+  }
+  throw new Error(`无法将打包目录重命名为 ${path.basename(to)}：${lastError ? lastError.message : '未知错误'}（请确认没有程序打开 dist/win-unpacked 中的文件后重试）`);
+}
+
 async function main() {
   if (process.platform !== 'win32') {
     throw new Error('便携版打包当前仅支持 Windows x64');
@@ -128,7 +149,7 @@ async function main() {
     throw new Error(`resources\\bin 缺少内置工具：${missing.join('、')}`);
   }
 
-  fs.renameSync(rawDir, finalDir);
+  moveDirWithRetry(rawDir, finalDir);
   writeUsage(finalDir, pkg, tools);
 
   const totalSize = dirSize(finalDir);

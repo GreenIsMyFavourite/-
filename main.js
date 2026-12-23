@@ -342,7 +342,22 @@ function bindIpc() {
   });
   ipcMain.handle('sniff:download', async (_event, payload = {}) => {
     const ids = Array.isArray(payload.ids) ? payload.ids : [];
-    const inputs = await sniffer.prepareTasks(ids, payload.dir);
+    const targetDir = String(payload.dir || '').trim() || manager.settings.downloadDir;
+    // 汇总目标目录里已占用的文件名（已有文件 + 已有任务），嗅探命名时自动追加 (2)、(3)… 避免覆盖
+    const usedNames = new Set();
+    try {
+      const wantedDir = path.resolve(targetDir).toLowerCase();
+      for (const task of manager.list()) {
+        const taskDir = path.resolve(String(task.dir || manager.settings.downloadDir || '')).toLowerCase();
+        if (taskDir !== wantedDir) continue;
+        if (task.filename) usedNames.add(String(task.filename).toLowerCase());
+        for (const output of (task.outputs || [])) {
+          if (output) usedNames.add(path.basename(String(output)).toLowerCase());
+        }
+      }
+      for (const name of fs.readdirSync(targetDir)) usedNames.add(String(name).toLowerCase());
+    } catch (_) { /* 目录不可读时仅按本批次去重 */ }
+    const inputs = await sniffer.prepareTasks(ids, targetDir, { usedNames });
     const created = manager.addTasks(inputs);
     log('INFO', `网页嗅探加入下载队列：${inputs.length} 个任务（${inputs.map((item) => item.type).join(', ')}）`);
     return { count: created.length };

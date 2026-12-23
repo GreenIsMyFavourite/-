@@ -171,7 +171,7 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
   - 直接由媒体元素播放、响应头为 `audio/*` 的音频流；
   - `.ts`、`.m4s`、`aac` 等分片不会单独列出，避免列表刷屏（HLS / DASH 下载时会自动拉取全部分片）。
 - 每条记录会保存捕获时的来源页面、Referer、User-Agent 以及该 URL 对应的 Cookie（下载时再从会话里取一次最新值），加入下载队列时一并传给内置下载器：HTTP / HLS / DASH 下载器作为请求头发送，yt-dlp 任务通过 `--add-headers` 传递 Cookie。
-- HLS / DASH 任务默认以页面标题命名并追加 ` (HLS)` / ` (DASH)` 后缀，避免同一页面同时下载两种清单时互相覆盖；直链优先使用 URL 文件名。
+- 主窗口的嗅探列表上方会显示当前页面的主视频标题；所有嗅探下载统一以该标题命名文件（不再使用 URL 文件名或 `(HLS)` / `(DASH)` 后缀），同一页面下载多个视频时依次追加 ` (2)`、` (3)`… 后缀；目标目录已有同名文件或任务时同样自动跳号，避免覆盖。
 - 嗅探窗口支持后退 / 前进 / 刷新（也可用 `Alt+←` / `Alt+→` / `F5`，`Ctrl+L` 聚焦地址栏）；页面内的弹窗链接会在同一窗口打开。工具栏右侧实时显示已捕获条数，点击即可回到主窗口的「网页嗅探」页面。
 - 嗅探列表只保存在内存中，重启应用后清空；下载完成的任务照常进入「下载历史」，历史记录中保留了当时嗅探带入的 Cookie，可直接「重新下载」。
 
@@ -211,7 +211,7 @@ Partitions/sniffer/  网页嗅探窗口的独立会话数据（Cookie、缓存�
 ## 测试与打包
 
 ```bash
-npm test                  # 本地冒烟测试：HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录
+npm test                  # 嗅探命名回归测试 + 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
 node test/smoke-test.js
 npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（纯 Node 实现，无额外依赖）
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe

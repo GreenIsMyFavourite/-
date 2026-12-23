@@ -7,7 +7,7 @@
 
 const path = require('node:path');
 const { BrowserWindow, WebContentsView, session } = require('electron');
-const { uid, formatBytes } = require('./core/utils');
+const { uid, formatBytes, sanitizeFilename } = require('./core/utils');
 
 const PARTITION = 'persist:sniffer';
 const TOOLBAR_HEIGHT = 56;
@@ -145,13 +145,48 @@ function suggestBaseName(item) {
   const dot = seg.lastIndexOf('.');
   const stem = (dot > 0 ? seg.slice(0, dot) : seg).trim();
   const generic = !stem || GENERIC_STEMS.has(stem.toLowerCase()) || /^\d+$/.test(stem) || stem.length < 3;
-  const title = String(item.pageTitle || '').replace(/\s+/g, ' ').trim();
+  const title = normalizeTitle(item.pageTitle);
   if (item.kind !== 'http' || generic) {
     if (title) return title;
     if (stem && !generic) return stem;
     return item.host || 'video';
   }
   return stem || title || item.host || 'video';
+}
+
+function normalizeTitle(raw) {
+  return String(raw || '').replace(/\s+/g, ' ').trim();
+}
+
+const MAX_FILENAME_LEN = 180;
+// 预留编号后缀空间，例如 " (100)"
+const SUFFIX_RESERVE = 8;
+
+// 主视频标题 → 合法的文件名主体（去掉 Windows 不允许的字符与末尾的点/空格，控制长度）
+function safeStem(raw, ext = '') {
+  let stem = sanitizeFilename(normalizeTitle(raw), 'video');
+  stem = stem.replace(/[. ]+$/g, '').trim();
+  if (!stem) stem = 'video';
+  const extLen = ext ? ext.length + 1 : 0;
+  const budget = Math.max(24, MAX_FILENAME_LEN - extLen - SUFFIX_RESERVE);
+  if (stem.length > budget) {
+    stem = stem.slice(0, budget).replace(/[. ]+$/g, '').trim();
+  }
+  return stem || 'video';
+}
+
+// 同一标题下载多个视频时按 taken 去重追加 (2)、(3)… 后缀（大小写不敏感）
+function claimFilename(stem, ext, taken) {
+  const extPart = ext ? `.${ext}` : '';
+  const used = taken instanceof Set ? taken : new Set();
+  let candidate = `${stem}${extPart}`;
+  let index = 1;
+  while (used.has(candidate.toLowerCase())) {
+    index += 1;
+    candidate = `${stem} (${index})${extPart}`;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
 }
 
 class Sniffer {
@@ -326,7 +361,7 @@ class Sniffer {
       if (data.size > 0 && existing.size !== data.size) { existing.size = data.size; changed = true; }
       const ref = data.referer || this.pageUrl || '';
       if (ref && !existing.referer) { existing.referer = ref; changed = true; }
-      if (this.pageTitle && !existing.pageTitle && (!existing.pageUrl || existing.pageUrl === this.pageUrl)) {
+      if (this.pageTitle && (!existing.pageUrl || existing.pageUrl === this.pageUrl) && existing.pageTitle !== this.pageTitle) {
         existing.pageTitle = this.pageTitle;
         changed = true;
       }
@@ -435,7 +470,11 @@ class Sniffer {
     let changed = false;
     for (const item of this.items) {
       if (!item.pageUrl && pageUrl) { item.pageUrl = pageUrl; changed = true; }
-      if (!item.pageTitle && title && (!item.pageUrl || item.pageUrl === pageUrl)) { item.pageTitle = title; changed = true; }
+      // 当前页面的条目标题跟随页面标题更新（例如标题从占位文本变为实际视频标题）
+      if (title && (!pageUrl || item.pageUrl === pageUrl) && item.pageTitle !== title) {
+        item.pageTitle = title;
+        changed = true;
+      }
       if (!item.referer && item.pageUrl) { item.referer = item.pageUrl; changed = true; }
     }
     if (changed) this._scheduleItems();
@@ -755,12 +794,19 @@ class Sniffer {
   }
 
   /* ===================== 生成下载任务 ===================== */
-  async prepareTasks(ids, dir) {
+  async prepareTasks(ids, dir, options = {}) {
     const wanted = (Array.isArray(ids) ? ids : []).filter(Boolean);
     const list = wanted
       .map((id) => this.items.find((item) => item.id === id))
       .filter(Boolean);
     if (!list.length) throw new Error('请先选择要下载的媒体');
+
+    // 已存在的重名文件：目标目录中已有文件、已有任务文件名（由主进程传入）
+    const taken = new Set();
+    for (const name of (options.usedNames || [])) {
+      const key = String(name || '').trim().toLowerCase();
+      if (key) taken.add(key);
+    }
 
     const inputs = [];
     for (const item of list) {
@@ -768,10 +814,11 @@ class Sniffer {
       const ext = type === 'http'
         ? (urlExt(item.url) || extFromContentType(item.contentType) || '')
         : 'mp4';
-      // HLS / DASH 都以页面标题命名时追加后缀，避免同页两个清单互相覆盖
-      const suffix = item.kind === 'hls' ? ' (HLS)' : (item.kind === 'dash' ? ' (DASH)' : '');
-      const base = `${suggestBaseName(item)}${suffix}`;
-      const filename = `${base}${ext ? `.${ext}` : ''}`;
+      // 所有嗅探下载统一使用页面的主视频标题命名；同页多个视频依次追加 (2)、(3)… 防止覆盖
+      const currentTitle = this.pageTitle && (!item.pageUrl || item.pageUrl === this.pageUrl) ? this.pageTitle : '';
+      const pageTitle = normalizeTitle(currentTitle || item.pageTitle);
+      const stem = safeStem(pageTitle || suggestBaseName(item), ext);
+      const filename = claimFilename(stem, ext, taken);
       const cookieHeader = (await this._cookieHeaderFor(item.url)) || item.cookieHeader || '';
       const sizeNote = item.kind === 'http' && item.size > 0 ? ` · 约 ${formatBytes(item.size)}` : '';
       let sessionUa = '';
@@ -780,7 +827,7 @@ class Sniffer {
         url: item.url,
         type,
         dir: String(dir || '').trim(),
-        title: item.pageTitle || base,
+        title: pageTitle || stem,
         site: 'sniff',
         siteLabel: `网页嗅探 · ${item.host || hostOf(item.url)}`,
         formatLabel: `网页嗅探 ${item.label}${sizeNote}`,
@@ -796,4 +843,7 @@ class Sniffer {
   }
 }
 
-module.exports = { Sniffer, normalizeUrl, classify, labelFor };
+module.exports = {
+  Sniffer, normalizeUrl, classify, labelFor,
+  normalizeTitle, safeStem, claimFilename,
+};

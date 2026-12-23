@@ -1841,9 +1841,38 @@ function renderSniffBadge() {
   badge.classList.toggle('zero', count === 0);
 }
 
+function sniffDisplayTitle() {
+  const st = sniffState();
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const live = clean(st.pageTitle);
+  if (live) return { title: live, loading: false, hasPage: true };
+  if (st.open) return { title: '', loading: Boolean(st.loading), hasPage: Boolean(st.pageUrl) || Boolean(st.loading) };
+  // 嗅探窗口关闭后沿用最后一次捕获的页面标题
+  const item = state.sniff.items.find((it) => clean(it.pageTitle));
+  if (item) return { title: clean(item.pageTitle), loading: false, hasPage: true };
+  return { title: '', loading: false, hasPage: false };
+}
+
+function updateSniffTitleBar() {
+  const row = $('#sniffTitleRow');
+  const text = $('#sniffTitleText');
+  if (!row || !text) return;
+  const st = sniffState();
+  const info = sniffDisplayTitle();
+  row.classList.toggle('hidden', !info.hasPage && !info.title);
+  let display = info.title;
+  if (!display && info.loading) display = '页面加载中，正在获取标题…';
+  else if (!display && st.open && st.pageUrl) display = '未获取到页面标题';
+  else if (!display) display = '尚未嗅探页面';
+  text.textContent = display;
+  text.title = info.title && st.pageUrl ? `${info.title}\n${st.pageUrl}` : (info.title || st.pageUrl || '');
+  row.classList.toggle('muted', !info.title);
+}
+
 function renderSniff() {
   if (!$('#sniffList')) return;
   const items = state.sniff.items;
+  updateSniffTitleBar();
   $('#sniffCountAll').textContent = items.length;
   $('#sniffCountHls').textContent = items.filter((it) => it.kind === 'hls').length;
   $('#sniffCountDash').textContent = items.filter((it) => it.kind === 'dash').length;

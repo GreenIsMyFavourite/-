@@ -11,7 +11,8 @@ const { Store } = require('./src/core/store');
 const { DownloadManager } = require('./src/core/manager');
 const { ToolManager } = require('./src/core/tools');
 const { analyzeUrl } = require('./src/core/ytdlp');
-const { getBrowserInfo, isBrowserRunning, closeBrowser } = require('./src/core/browser');
+const { browserLabel } = require('./src/core/browser');
+const loginBrowser = require('./src/core/login-browser');
 const { Sniffer } = require('./src/sniffer');
 const { ensureDir, formatBytes } = require('./src/core/utils');
 const { MediaStore, isThumbKey, mimeForThumbFile } = require('./src/core/media-store');
@@ -20,6 +21,12 @@ const { migrateLegacyUserData } = require('./src/core/migrate');
 const { setGlobalDispatcher, getGlobalDispatcher, ProxyAgent } = require('undici');
 
 const THUMB_SCHEME = 'omnigrab-thumb';
+const COOKIE_LOGIN_CODES = new Set([
+  'cookie-locked-login',
+  'cookie-decrypt-login',
+  'cookie-dedicated-expired',
+  'cookie-login-required',
+]);
 // 自定义协议必须在 app ready 之前注册；用于在渲染层 <img> 中安全展示隐藏目录里的缩略图
 protocol.registerSchemesAsPrivileged([{
   scheme: THUMB_SCHEME,
@@ -222,6 +229,72 @@ function refreshTools() {
   return toolsRefresh;
 }
 
+// 使用 OmniGrab 专用登录窗口完成一次登录并等待用户关闭窗口。
+// 独立 Edge 配置目录不受系统浏览器应用绑定加密/调试端口限制，读取 Cookie 稳定可靠。
+async function runDedicatedLogin({ url, parent, signal, stage = '解析' }) {
+  if (process.platform !== 'win32') return { ok: false, message: '专用登录窗口仅支持 Windows' };
+  const win = parent || mainWindow;
+  if (!win || win.isDestroyed()) return { ok: false, message: '主窗口不可用' };
+  const site = loginBrowser.loginSiteLabel(url);
+  let lastMessage = '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (signal && signal.aborted) return { ok: false, aborted: true };
+    const entry = loginBrowser.loginEntryUrl(url);
+    const opened = await loginBrowser.openLoginWindow(entry);
+    if (!opened.ok) return { ok: false, message: opened.error || '无法打开专用登录窗口' };
+    log('INFO', `${stage}需要登录 Cookie，已打开 OmniGrab 专用登录窗口（${entry}），等待登录完成后关闭窗口`);
+    const reason = await loginBrowser.waitForLoginWindowClose({ timeoutMs: 10 * 60 * 1000, signal });
+    if (reason === 'aborted') return { ok: false, aborted: true };
+    if (reason === 'timeout') {
+      return {
+        ok: false,
+        message: `等待 ${site} 登录超时`,
+        hint: '请在专用登录窗口中完成登录并关闭整个窗口后，再点击「重新解析」或任务上的「重试」',
+      };
+    }
+    const finished = await loginBrowser.finishLoginSession();
+    if (!finished.ok || !finished.cookies.length) {
+      lastMessage = '专用登录窗口已关闭，但没有读取到 Cookie';
+      if (attempt >= 1) break;
+      const choice = await dialog.showMessageBox(win, {
+        type: 'warning',
+        buttons: ['重新打开登录窗口', '取消'],
+        defaultId: 0,
+        cancelId: 1,
+        title: '未读取到登录状态',
+        message: lastMessage,
+        detail: `请确认在打开的专用浏览器窗口中已正常打开并登录 ${site}，登录完成后再关闭整个窗口。`,
+        noLink: true,
+      });
+      if (choice.response !== 0) return { ok: false, message: lastMessage };
+      continue;
+    }
+    const authenticated = loginBrowser.hasLoginCookies(finished.cookies, url);
+    if (authenticated) {
+      log('INFO', `专用登录窗口已读取到 ${site} 登录 Cookie（共 ${finished.cookies.length} 条）`);
+      return { ok: true, cookies: finished.cookies };
+    }
+    const buttons = attempt === 0
+      ? ['重新打开登录窗口', '已完成登录，仍然继续', '取消']
+      : ['已完成登录，仍然继续', '取消'];
+    const choice = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons,
+      defaultId: 0,
+      cancelId: buttons.length - 1,
+      title: '确认登录状态',
+      message: `未检测到 ${site} 的登录 Cookie`,
+      detail: `如果已在专用登录窗口中完成 ${site} 登录，可以选择「已完成登录，仍然继续」；否则请点击「重新打开登录窗口」完成登录后再关闭窗口。`,
+      noLink: true,
+    });
+    if (choice.response === 0 && attempt === 0) continue;
+    const continueIndex = attempt === 0 ? 1 : 0;
+    if (choice.response === continueIndex) return { ok: true, cookies: finished.cookies, authenticated: false };
+    return { ok: false, message: `未检测到 ${site} 的登录状态` };
+  }
+  return { ok: false, message: lastMessage || '未读取到专用登录窗口的 Cookie' };
+}
+
 function bindManagerEvents() {
   manager.on('change', (tasks) => send('tasks', tasks));
   manager.on('progress', (task) => send('task-progress', task));
@@ -246,38 +319,38 @@ function bindManagerEvents() {
     if (!meta || meta.toast !== false) send('log', message);
   });
 
-  // 下载阶段 Cookie 被跳过但内容需要登录：与解析阶段一样，询问用户是否关闭浏览器后自动重试
-  manager.setCookiePrompt(async ({ task, browser, reason }) => {
+  // 下载阶段 Cookie 被跳过但内容需要登录：与解析阶段一致，提示打开 OmniGrab 专用登录窗口登录一次后自动重试
+  manager.setCookiePrompt(async ({ task, browser, reason, signal }) => {
     if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return false;
-    const key = String(browser || '').trim();
-    if (!key) return false;
-    const info = getBrowserInfo(key);
-    if (!info || !info.processes.length) return false;
-    try {
-      if (!(await isBrowserRunning(key))) return false;
-    } catch (_) { return false; }
-    const name = (task && (task.filename || task.title)) || '该任务';
+    const url = String((task && task.url) || '').trim();
+    const browserName = browserLabel(browser || store.settings.cookieBrowser || '') || '浏览器';
     const decryptCase = reason === 'decrypt';
+    const missingCase = reason === 'missing';
+    const taskLabel = (task && (task.title || task.filename)) || '该任务';
     const choice = await dialog.showMessageBox(mainWindow, {
       type: 'warning',
-      buttons: [`关闭 ${info.label} 并重试`, '取消'],
+      buttons: ['打开专用登录窗口', '取消'],
       defaultId: 0,
       cancelId: 1,
       title: '需要登录 Cookie',
       message: decryptCase
-        ? `下载「${name}」需要登录 Cookie，但当前无法自动解密 ${info.label} 的 Cookie（新版浏览器应用绑定加密），需要在 ${info.label} 未运行时读取登录态。`
-        : `下载「${name}」需要登录 Cookie，但 ${info.label} 正在运行，占用了 Cookie 数据库。`,
-      detail: `点击「关闭 ${info.label} 并重试」会结束所有 ${info.label} 进程（未保存的网页内容可能丢失），然后自动通过 ${info.label} 临时无界面实例读取 Cookie 并继续下载。\n也可以先手动完全退出 ${info.label}，再点任务上的「重试」；或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
+        ? `下载「${taskLabel}」需要登录 Cookie，但无法自动读取 ${browserName} 的 Cookie（新版浏览器应用绑定加密或安全限制）。`
+        : (missingCase
+          ? `下载「${taskLabel}」需要登录 Cookie，但当前读取到的 Cookie 中没有该站点的有效登录状态。`
+          : `下载「${taskLabel}」需要登录 Cookie，但无法自动读取 ${browserName} 的 Cookie（浏览器正在运行或读取受限）。`),
+      detail: `点击「打开专用登录窗口」后会弹出独立的 OmniGrab 浏览器窗口并打开该网站：请在其中登录一次，登录完成后关闭整个窗口，程序会自动继续下载。\n专用登录状态保存在 OmniGrab 数据目录，仅用于后续下载，不影响你日常使用的 ${browserName}。\n也可以在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
       noLink: true,
     });
     if (choice.response !== 0) return false;
-    log('WARN', `下载 ${name} 需要登录 Cookie，正在关闭 ${info.label} 以读取 Cookie`);
-    const closed = await closeBrowser(key);
-    if (!closed.ok) {
-      log('WARN', `无法关闭 ${info.label}，未能读取 Cookie`);
+    const loginRes = await runDedicatedLogin({ url, parent: mainWindow, stage: '下载', signal });
+    if (!loginRes.ok) {
+      if (loginRes.message) log('WARN', `下载「${taskLabel}」专用登录未完成：${loginRes.message}`);
       return false;
     }
-    log('INFO', `已关闭 ${info.label}，自动重新读取 Cookie 并重试下载 ${name}`);
+    // 等待登录期间任务可能已被取消/删除，此时不要重新启动下载
+    const live = task && manager && typeof manager.getTask === 'function' ? manager.getTask(task.id) : null;
+    if (!live || live.status === 'canceled' || !Array.isArray(manager.tasks) || !manager.tasks.includes(live)) return false;
+    log('INFO', `已通过专用登录窗口完成登录，重新带 Cookie 下载：${taskLabel}`);
     return true;
   });
 }
@@ -416,62 +489,71 @@ function bindIpc() {
       try {
         data = await runAnalyze();
       } catch (err) {
-        // 浏览器占用 Cookie 数据库 / 新版 Edge 应用绑定加密需要临时读取：询问用户是否关闭浏览器后重新读取 Cookie
-        const cookieErrCode = err && (err.code === 'cookie-locked-login' || err.code === 'cookie-decrypt-login') ? err.code : '';
-        const info = cookieErrCode ? getBrowserInfo(err.browser) : null;
-        const canPrompt = process.platform === 'win32' && info && info.processes.length
+        // 自动读取系统浏览器 Cookie 失败 / 读取到的 Cookie 中没有登录态：引导使用 OmniGrab 专用登录窗口登录一次
+        const cookieErrCode = err && COOKIE_LOGIN_CODES.has(err.code) ? err.code : '';
+        const canPrompt = Boolean(cookieErrCode) && process.platform === 'win32'
           && mainWindow && !mainWindow.isDestroyed() && seq === analyzeSeq;
         if (!canPrompt) throw err;
-        const decryptCase = cookieErrCode === 'cookie-decrypt-login';
+        const browserName = browserLabel(err.browser || store.settings.cookieBrowser || '') || '浏览器';
+        let promptMessage = `该内容需要登录 Cookie，但无法自动读取 ${browserName} 的 Cookie（浏览器正在运行或读取受限）。`;
+        if (cookieErrCode === 'cookie-decrypt-login') {
+          promptMessage = `该内容需要登录 Cookie，但无法自动读取 ${browserName} 的 Cookie（新版浏览器应用绑定加密或安全限制）。`;
+        } else if (cookieErrCode === 'cookie-dedicated-expired') {
+          promptMessage = '该内容需要登录 Cookie，但 OmniGrab 专用登录窗口保存的登录状态已无效或过期。';
+        } else if (cookieErrCode === 'cookie-login-required') {
+          promptMessage = `该内容需要登录 Cookie，但当前读取到的 ${browserName} Cookie 中没有该站点的登录状态。`;
+        }
         const choice = await dialog.showMessageBox(mainWindow, {
           type: 'warning',
-          buttons: [`关闭 ${info.label} 并重试`, '取消'],
+          buttons: ['打开专用登录窗口', '取消'],
           defaultId: 0,
           cancelId: 1,
           title: '需要登录 Cookie',
-          message: decryptCase
-            ? `该内容需要登录 Cookie，但 ${info.label} 启用了新版应用绑定加密，需要在 ${info.label} 未运行时读取登录态。`
-            : `该内容需要登录 Cookie，但 ${info.label} 正在运行，占用着 Cookie 数据库。`,
-          detail: `点击「关闭 ${info.label} 并重试」会结束所有 ${info.label} 进程（未保存的网页内容可能丢失），然后自动通过 ${info.label} 临时无界面实例读取 Cookie 并继续解析。\n也可以先手动完全退出 ${info.label}，再点「重新解析」；或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
+          message: promptMessage,
+          detail: `点击「打开专用登录窗口」后会弹出独立的 OmniGrab 浏览器窗口并打开该网站：请在其中登录一次，登录完成后关闭整个窗口，程序会自动继续解析。\n专用登录状态保存在 OmniGrab 数据目录，仅用于后续下载，不会影响你日常使用的 ${browserName}。\n也可以在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
           noLink: true,
         });
         if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
         if (choice.response !== 0) throw err;
-        log('WARN', `解析 ${url} 需要登录 Cookie，正在关闭 ${info.label} 以读取 Cookie`);
-        const closed = await closeBrowser(err.browser);
-        if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
-        if (!closed.ok) {
-          err.message = `未能关闭 ${info.label}，无法读取浏览器 Cookie`;
-          err.hint = `请手动完全退出 ${info.label}（包括后台进程）后点击「重新解析」，或改用导出的 cookies.txt`;
+        log('WARN', `解析 ${url} 需要登录 Cookie，无法自动读取 ${browserName}，打开 OmniGrab 专用登录窗口`);
+        const loginRes = await runDedicatedLogin({ url, parent: mainWindow, signal: ac.signal, stage: '解析' });
+        if (seq !== analyzeSeq || ac.signal.aborted || loginRes.aborted) {
+          return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
+        }
+        if (!loginRes.ok) {
+          log('WARN', `解析 ${url} 专用登录未完成：${loginRes.message || '未知原因'}`);
+          err.message = loginRes.message || '未读取到专用登录窗口的登录状态';
+          err.hint = loginRes.hint || '请点击「重新解析」重试，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt';
+          err.code = '';
           err.friendly = { message: err.message, hint: err.hint, retryable: false, raw: err.raw || '' };
-          log('WARN', `无法关闭 ${info.label}，未能读取 Cookie`);
           throw err;
         }
-        log('INFO', `已关闭 ${info.label}，重新读取浏览器 Cookie 解析 ${url}`);
-        // 给浏览器残留进程一点退出时间，避免导出实例刚启动就被后台自启进程抢回占用
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        log('INFO', `已通过专用登录窗口完成 ${loginBrowser.loginSiteLabel(url)} 登录，重新解析 ${url}`);
         try {
           data = await runAnalyze();
         } catch (retryErr) {
-          if (retryErr && (retryErr.code === 'cookie-locked-login' || retryErr.code === 'cookie-decrypt-login')) {
-            const stillDecrypt = retryErr.code === 'cookie-decrypt-login';
-            retryErr.message = `已关闭 ${info.label}，但仍无法读取浏览器 Cookie`;
-            retryErr.hint = `请确认 ${info.label} 没有在后台自动重启（可在任务管理器结束残留进程），稍等几秒后点击「重新解析」；也可在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
+          if (retryErr && COOKIE_LOGIN_CODES.has(retryErr.code)) {
+            retryErr.message = `已完成专用登录，但仍无法读取登录 Cookie（${browserName}）`;
+            retryErr.hint = '请确认在专用登录窗口中登录的是目标站点账号，或改用「设置 → 网络 → Cookie → Cookie 文件」导入浏览器插件导出的 cookies.txt';
             retryErr.code = '';
             retryErr.friendly = { message: retryErr.message, hint: retryErr.hint, retryable: false, raw: retryErr.raw || '' };
-            log('WARN', `关闭 ${info.label} 后重新解析仍无法读取 Cookie（${stillDecrypt ? '解密失败' : '数据库仍被占用'}）`);
+            log('WARN', `专用登录后重新解析仍无法读取 Cookie（${browserName}）`);
           }
           throw retryErr;
         }
-        if (data) data.browserClosedForCookies = info.label;
+        if (data) data.dedicatedLogin = true;
       }
       if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
       if (data.cookieSkipped) {
         log('WARN', data.cookieSkippedReason === 'decrypt'
-          ? `解析 ${url} 时浏览器 Cookie 无法解密，已自动跳过浏览器 Cookie 重试`
-          : `解析 ${url} 时浏览器 Cookie 数据库被占用，已自动跳过浏览器 Cookie 重试`);
+          ? `解析 ${url} 时无法自动读取浏览器 Cookie（应用绑定加密/安全限制），已跳过浏览器 Cookie 重试`
+          : `解析 ${url} 时浏览器 Cookie 不可用（占用或读取受限），已跳过浏览器 Cookie 重试`);
       }
-      if (data.cookieExtracted) log('INFO', `解析 ${url} 时已读取浏览器登录 Cookie（句柄副本或浏览器临时实例）`);
+      if (data.cookieExtracted) {
+        log('INFO', data.cookieProvider === 'login'
+          ? `解析 ${url} 时已读取 OmniGrab 专用登录窗口的登录 Cookie`
+          : `解析 ${url} 时已读取浏览器登录 Cookie（句柄副本或浏览器临时实例）`);
+      }
       if (data.proxyBypassed) log('WARN', `解析 ${url} 时经代理失败，已自动改为直连重试`);
       log('INFO', `解析成功：${data.title}（${data.isPlaylist ? `${data.entryCount} 项列表` : `${data.maxHeight || '?'}P`}）`);
       return { ok: true, data };
@@ -716,6 +798,7 @@ if (!app.requestSingleInstanceLock()) {
     const defaultDir = path.join(app.getPath('downloads'), 'OmniGrab');
     ensureDir(defaultDir);
     store = new Store(app.getPath('userData'), defaultDir);
+    loginBrowser.configureLoginBrowser(app.getPath('userData'));
     applyProxy(store.settings.proxyUrl);
     tools = new ToolManager({
       appRoot: __dirname,
@@ -766,6 +849,7 @@ if (!app.requestSingleInstanceLock()) {
     if (analyzeAbort) { try { analyzeAbort.abort(); } catch (_) { /* ignore */ } analyzeAbort = null; }
     if (manager) { try { manager.shutdown(); } catch (_) { /* ignore */ } }
     if (sniffer) { try { sniffer.close(); } catch (_) { /* ignore */ } }
+    try { loginBrowser.closeLoginBrowser(); } catch (_) { /* ignore */ }
   });
 
   app.on('window-all-closed', () => {

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node test/sniffer-naming.test.js && node test/sniffer-navigation.test.js && node test/page-title.test.js && node test/utils.test.js && node test/download-tuning.test.js && node test/media-thumb.test.js && node test/cookie-fallback.test.js && node test/locked-cookie.test.js && node test/cookie-download-prompt.test.js && node test/ytdlp-robustness.test.js && node test/smoke-test.js",
+    "test": "node test/sniffer-naming.test.js && node test/sniffer-navigation.test.js && node test/page-title.test.js && node test/utils.test.js && node test/download-tuning.test.js && node test/media-thumb.test.js && node test/cookie-fallback.test.js && node test/locked-cookie.test.js && node test/cookie-download-prompt.test.js && node test/login-browser.test.js && node test/ytdlp-robustness.test.js && node test/smoke-test.js",
     "make:icon": "node scripts/make-icon.js",
     "prepare:tools": "node scripts/prepare-tools.js",
     "update:tools": "node scripts/update-tools.js",

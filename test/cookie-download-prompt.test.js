@@ -102,7 +102,7 @@ function waitTask(manager, id, timeoutMs = 15000) {
     });
     const done2 = await waitTask(manager, task2.id);
     assert.equal(done2.status, 'error');
-    assert.match(done2.error, /Cookie 数据库/);
+    assert.match(done2.error, /专用登录窗口/);
     assert.match(done2.error, /重试/);
     assert.equal(prompts.length, 1, '取消后不应再次弹窗');
     assert.equal(calls, 2, '取消后不应继续重试');
@@ -116,6 +116,31 @@ function waitTask(manager, id, timeoutMs = 15000) {
     const done3 = await waitTask(manager, task3.id);
     assert.equal(done3.status, 'error');
     assert.match(done3.error, /正在运行占用了 Cookie 数据库/);
+
+    // 场景 4：已携带 Cookie（如专用登录窗口）但其中没有站点登录态 → 同样弹窗引导登录后重试成功
+    calls = 0;
+    prompts.length = 0;
+    YtdlpDownloader.download = async (ctx) => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new Error('该内容需要登录后才能访问');
+        err.raw = 'ERROR: [youtube] x: Sign in to confirm you\u2019re not a bot.';
+        err.retryable = false;
+        throw err;
+      }
+      const file = ctx.task.outputPath;
+      fs.writeFileSync(file, 'ok');
+      ctx.onOutputPath([file]);
+    };
+    manager.setCookiePrompt(async (info) => { prompts.push(info); return true; });
+    const task4 = manager.addTask({
+      url: 'https://www.youtube.com/watch?v=prompt-missing', type: 'ytdlp', filename: 'prompt-missing.mp4', embedMetadata: false,
+    });
+    const done4 = await waitTask(manager, task4.id);
+    assert.equal(done4.status, 'completed', '登录后带 Cookie 重试应成功');
+    assert.equal(calls, 2, '应经历 登录态缺失 → 专用登录后重试成功');
+    assert.equal(prompts.length, 1, '应只弹一次专用登录提示');
+    assert.equal(prompts[0].reason, 'missing');
   } finally {
     YtdlpDownloader.download = originalDownload;
     fs.rmSync(dir, { recursive: true, force: true });

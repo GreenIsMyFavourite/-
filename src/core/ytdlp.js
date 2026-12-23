@@ -544,6 +544,8 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
     }
   };
 
+  const browser = String((settings && settings.cookieBrowser) || '').trim();
+  const label = browserLabel(browser) || '浏览器';
   const netArgs = [];
   let mode = 'none';
   const cleanups = [];
@@ -638,22 +640,32 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
       const err = new Error(friendly.message);
       err.friendly = friendly;
       err.raw = raw;
-      // 浏览器 Cookie 被跳过，而站点随后又要求登录（如 YouTube 的机器人验证）：给出针对性的处理建议
-      if (cookieSkipped && mode === 'browser' && isLoginRequired(raw)) {
-        const browser = String(settings.cookieBrowser || '').trim();
-        const label = browserLabel(browser);
-        if (cookieSkipReason === 'decrypt') {
-          err.code = 'cookie-decrypt-login';
-          err.browser = browser;
-          err.message = `该内容需要登录 Cookie，但当前无法自动解密 ${label} 的 Cookie（新版浏览器应用绑定加密）`;
-          err.hint = `请完全退出 ${label} 后重试（OmniGrab 会用 ${label} 临时无界面实例读取登录态），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
-        } else {
-          err.code = 'cookie-locked-login';
-          err.browser = browser;
-          err.message = `该内容需要登录 Cookie，但 ${label} 正在运行占用了 Cookie 数据库`;
-          err.hint = `请完全退出 ${label} 后重试，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
-        }
+      // 浏览器 Cookie 不可用 / 没有该站点登录态，而站点要求登录（如 YouTube 的机器人验证）：
+      // 给出针对性提示，主进程会引导打开 OmniGrab 专用登录窗口登录一次
+      if (mode === 'browser' && isLoginRequired(raw)) {
+        const hint = '请点击「重新解析」并在提示中打开「专用登录窗口」登录一次（之后会自动使用），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt';
         err.retryable = false;
+        if (cookieSkipped) {
+          if (cookieSkipReason === 'decrypt') {
+            err.code = 'cookie-decrypt-login';
+            err.browser = browser;
+            err.message = `该内容需要登录 Cookie，但无法自动读取 ${label} 的 Cookie（新版浏览器应用绑定加密或安全限制）`;
+            err.hint = hint;
+          } else {
+            err.code = 'cookie-locked-login';
+            err.browser = browser;
+            err.message = `该内容需要登录 Cookie，但无法自动读取 ${label} 的 Cookie（浏览器正在运行或读取受限）`;
+            err.hint = hint;
+          }
+        } else {
+          const fromDedicated = Boolean(cookieSource && cookieSource.provider === 'login');
+          err.code = fromDedicated ? 'cookie-dedicated-expired' : 'cookie-login-required';
+          err.browser = browser;
+          err.message = fromDedicated
+            ? `该内容需要登录 Cookie，但 OmniGrab 专用登录窗口的登录状态无效或已过期（${label}）`
+            : `该内容需要登录 Cookie，但当前读取到的 ${label} Cookie 中没有该站点的登录状态`;
+          err.hint = hint;
+        }
         err.friendly = { message: err.message, hint: err.hint, retryable: false, raw };
       }
       throw err;
@@ -676,6 +688,7 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
       if (cookieSkipReason) result.cookieSkippedReason = cookieSkipReason;
     }
     if (cookieSource || usedCdpFile) result.cookieExtracted = true;
+    if (cookieSource && cookieSource.provider) result.cookieProvider = cookieSource.provider;
     if (usedDirectFallback) result.proxyBypassed = true;
     if (thumbnail && result.thumbnail) {
       result.thumbData = await fetchThumbData(result.thumbnail, result.webpageUrl || url, signal);

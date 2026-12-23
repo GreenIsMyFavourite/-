@@ -1,85 +1,35 @@
 'use strict';
 
-// 浏览器 Cookie 读取（Chromium 系）：
+// 系统浏览器 Cookie 读取（Chromium 系）：
 // - 旧版 Chrome / Edge 使用 DPAPI 加密，yt-dlp --cookies-from-browser 可直接读取；
 // - Chrome / Edge 127+ 启用应用绑定加密（App-Bound Encryption，Cookie 密文以 v20 开头）后，
-//   外部进程无法解密，但浏览器自身可以。这里把 Cookies 数据库与 Local State 复制到临时目录，
-//   用同一浏览器可执行文件以无界面模式启动临时实例，通过 DevTools 协议读取明文 Cookie，
-//   导出为临时 Netscape cookies.txt 交给 yt-dlp（结束后删除，不落盘保留）。
-// 仅在需要时（检测到 app_bound_encrypted_key 或 yt-dlp 解密失败）调用，不干预用户的正常浏览器窗口。
+//   外部进程无法解密，但浏览器自身可以。
+//   * Chrome：把 Cookies 数据库与 Local State 复制到临时目录，用无界面临时实例通过 CDP 读取明文；
+//   * Edge：新版会把复制到其他目录的 v20 认证 Cookie 丢弃，只能在 Edge 未运行时使用真实配置目录
+//     启动无界面实例并临时加载导出扩展（Edge 开启增强安全浏览/策略限制时该方式可能被忽略，属于尽力而为）；
+//   * 更可靠的方式是 OmniGrab 专用登录窗口（login-browser.js）：使用独立配置目录，不依赖系统浏览器限制。
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { killTree } = require('./utils');
 const {
   createCookieSnapshot, resolveChromiumProfile, findLocalState, isFileLocked, readLockedFile,
 } = require('./locked-cookie');
 const { getBrowserInfo, isBrowserRunning } = require('./browser');
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const BROWSER_EXE_NAMES = {
-  edge: 'msedge.exe',
-  chrome: 'chrome.exe',
-  chromium: 'chrome.exe',
-  brave: 'brave.exe',
-  vivaldi: 'vivaldi.exe',
-};
-
-function programDirs() {
-  const env = process.env;
-  const list = [];
-  if (env['ProgramFiles(x86)']) list.push(env['ProgramFiles(x86)']);
-  if (env.ProgramFiles) list.push(env.ProgramFiles);
-  if (env.LOCALAPPDATA) list.push(env.LOCALAPPDATA);
-  return list;
-}
-
-function registryAppPath(exeName) {
-  const keys = [
-    `HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exeName}`,
-    `HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exeName}`,
-  ];
-  for (const key of keys) {
-    try {
-      const out = execFileSync('reg', ['query', key, '/ve'], {
-        encoding: 'latin1', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      const m = /REG_SZ\s+(.+)\s*$/m.exec(out);
-      if (m) {
-        const exe = m[1].trim().replace(/^"|"$/g, '');
-        if (exe && fs.existsSync(exe)) return exe;
-      }
-    } catch (_) { /* ignore */ }
-  }
-  return '';
-}
-
-function findBrowserExecutable(browser) {
-  if (process.platform !== 'win32') return '';
-  const key = String(browser || '').trim().toLowerCase();
-  const exeName = BROWSER_EXE_NAMES[key];
-  if (!exeName) return '';
-  const relative = {
-    edge: [[ 'Microsoft', 'Edge', 'Application', exeName ], [ 'Microsoft', 'EdgeCore', 'Application', exeName ]],
-    chrome: [[ 'Google', 'Chrome', 'Application', exeName ]],
-    chromium: [[ 'Chromium', 'Application', exeName ]],
-    brave: [[ 'BraveSoftware', 'Brave-Browser', 'Application', exeName ]],
-    vivaldi: [[ 'Vivaldi', 'Application', exeName ]],
-  }[key] || [];
-  const roots = programDirs();
-  for (const parts of relative) {
-    for (const root of roots) {
-      const candidate = path.join(root, ...parts);
-      try { if (fs.existsSync(candidate)) return candidate; } catch (_) { /* ignore */ }
-    }
-  }
-  return registryAppPath(exeName);
-}
+const {
+  sleep,
+  findBrowserExecutable,
+  stopBrowser,
+  httpGetJson,
+  waitForDevToolsPort,
+  fetchCookiesViaCdp,
+  toNetscapeCookies,
+  writeCookieFileFromList,
+} = require('./cookie-common');
 
 // 判断浏览器配置是否启用应用绑定加密（Local State 中存在 app_bound_encrypted_key 或微软 Aster 密钥）
 function localStateHasAppBoundEncryption(profileInfo) {
@@ -105,132 +55,16 @@ function readCookieDbBytes(profileInfo) {
   return readLockedFile(cookieDb, info.processes);
 }
 
-function stopBrowser(child, timeoutMs = 3000) {
-  return new Promise((resolve) => {
-    if (!child || !child.pid || child.exitCode !== null) { resolve(); return; }
-    let done = false;
-    const finish = () => { if (!done) { done = true; resolve(); } };
-    try { child.once('exit', finish); } catch (_) { /* ignore */ }
-    killTree(child);
-    const timer = setTimeout(finish, timeoutMs);
-    if (timer.unref) timer.unref();
-  });
-}
-
-function httpGetJson(url, timeoutMs = 3000) {
-  return new Promise((resolve, reject) => {
-    const req = http.get(url, (res) => {
-      let text = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => { text += chunk; });
-      res.on('end', () => {
-        try { resolve(JSON.parse(text)); } catch (err) { reject(err); }
-      });
-    });
-    req.setTimeout(timeoutMs, () => { req.destroy(new Error('timeout')); });
-    req.on('error', reject);
-  });
-}
-
-async function waitForDevToolsPort(userDataDir, child, timeoutMs) {
-  const portFile = path.join(userDataDir, 'DevToolsActivePort');
-  const deadline = Date.now() + timeoutMs;
-  let exited = false;
-  let spawnError = null;
-  child.once('exit', () => { exited = true; });
-  child.once('error', (err) => { spawnError = err; });
-  while (Date.now() < deadline) {
-    if (spawnError) return { error: spawnError.message };
-    try {
-      const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
-      const port = Number(lines[0]);
-      if (Number.isInteger(port) && port > 0 && port < 65536) return { port, wsPath: lines[1] || '' };
-    } catch (_) { /* 尚未写入，继续等待 */ }
-    if (exited) return { error: '浏览器提前退出' };
-    await sleep(120);
-  }
-  return { error: '等待浏览器调试端口超时' };
-}
-
-function fetchCookiesViaCdp(wsUrl, timeoutMs = 10000) {
-  return new Promise((resolve, reject) => {
-    if (typeof WebSocket !== 'function') { reject(new Error('WebSocket 不可用')); return; }
-    let ws;
-    try { ws = new WebSocket(wsUrl); } catch (err) { reject(err); return; }
-    let settled = false;
-    const finish = (err, data) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try { ws.close(); } catch (_) { /* ignore */ }
-      if (err) reject(err); else resolve(data);
-    };
-    const timer = setTimeout(() => finish(new Error('CDP 请求超时')), timeoutMs);
-    if (timer.unref) timer.unref();
-    ws.addEventListener('open', () => {
-      try {
-        ws.send(JSON.stringify({ id: 1, method: 'Storage.getCookies', params: {} }));
-      } catch (err) { finish(err); }
-    });
-    ws.addEventListener('message', (event) => {
-      let msg;
-      try { msg = JSON.parse(event.data); } catch (_) { return; }
-      if (!msg || msg.id !== 1) return;
-      if (msg.error) { finish(new Error(msg.error.message || 'CDP 错误')); return; }
-      const cookies = (msg.result && Array.isArray(msg.result.cookies)) ? msg.result.cookies : [];
-      finish(null, cookies);
-    });
-    ws.addEventListener('error', () => finish(new Error('CDP 连接失败')));
-    ws.addEventListener('close', () => { if (!settled) finish(new Error('CDP 连接已关闭')); });
-  });
-}
-
-// Cookie 数组 → Netscape cookies.txt 内容（yt-dlp --cookies 使用）
-function toNetscapeCookies(cookies) {
-  const lines = ['# Netscape HTTP Cookie File', '# Generated by OmniGrab', ''];
-  for (const cookie of Array.isArray(cookies) ? cookies : []) {
-    if (!cookie || !cookie.name) continue;
-    const domain = String(cookie.domain || '').trim();
-    if (!domain) continue;
-    const value = String(cookie.value == null ? '' : cookie.value).replace(/[\r\n\t]/g, '');
-    const includeSub = domain.startsWith('.') ? 'TRUE' : 'FALSE';
-    const cookiePath = String(cookie.path || '/').replace(/[\r\n\t]/g, '') || '/';
-    const secure = cookie.secure ? 'TRUE' : 'FALSE';
-    const expires = (typeof cookie.expires === 'number' && Number.isFinite(cookie.expires) && cookie.expires > 0)
-      ? Math.floor(cookie.expires) : 0;
-    const name = String(cookie.name).replace(/[\r\n\t]/g, '');
-    lines.push([domain, includeSub, cookiePath, secure, String(expires), name, value].join('\t'));
-  }
-  return `${lines.join('\n')}\n`;
-}
-
 // 新版 Edge（含微软 Aster 应用绑定加密）会把复制到其他目录的 v20 认证 Cookie 全部丢弃，
 // 复制 profile 再起临时实例的方式读不到登录态；此时改为在 Edge 未运行时，
 // 直接以真实配置目录启动无界面 Edge 并临时加载导出扩展，由 Edge 自己解密后经本机回环提交 Cookie。
 const EDGE_EXPORT_CACHE_TTL = 10 * 60 * 1000;
 // Edge 运行中无法再启动临时实例导出时，允许回退使用的旧缓存时效（登录 Cookie 有效期通常远长于该值）
 const EDGE_EXPORT_STALE_TTL = 12 * 60 * 60 * 1000;
+const EDGE_EXPORT_FAIL_COOLDOWN = 60 * 1000;
+const EDGE_EXPORT_TIMEOUT = 20000;
 let edgeCookieCache = null; // { key, at, cookies }
-
-function writeCookieFileFromList(cookies) {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnigrab-ck-'));
-  try {
-    const file = path.join(tempRoot, 'cookies.txt');
-    fs.writeFileSync(file, toNetscapeCookies(cookies), { mode: 0o600 });
-    let removed = false;
-    return {
-      file,
-      cleanup() {
-        if (removed) return;
-        removed = true;
-        try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch (_) { /* ignore */ }
-      },
-    };
-  } catch (err) {
-    try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch (_) { /* ignore */ }
-    throw err;
-  }
-}
+let edgeExportFailed = { key: '', at: 0 };
 
 function edgeHelperScript(port, token) {
   const target = `http://127.0.0.1:${port}/__omnigrab_cookies__?token=${token}`;
@@ -362,7 +196,7 @@ async function waitBrowserStopped(browser, timeoutMs = 1500) {
   }
 }
 
-// Edge 应用绑定加密专用：要求 Edge 未运行，使用真实配置目录导出 Cookie。
+// Edge 应用绑定加密专用（尽力而为）：要求 Edge 未运行，使用真实配置目录导出 Cookie。
 // 返回 { file, cleanup }；Edge 运行中、启动失败或无 Cookie 时返回 null。
 async function createEdgeCookieFile(settings, options = {}) {
   if (process.platform !== 'win32') return null;
@@ -386,16 +220,23 @@ async function createEdgeCookieFile(settings, options = {}) {
       return null;
     }
   }
+  if (edgeExportFailed.key === cacheKey && Date.now() - edgeExportFailed.at < EDGE_EXPORT_FAIL_COOLDOWN) {
+    return null;
+  }
   const exe = options.executable || findBrowserExecutable('edge');
   if (!exe) return null;
-  const timeoutMs = Math.max(4000, Number(options.timeoutMs) || 15000);
+  const timeoutMs = Math.max(4000, Number(options.timeoutMs) || EDGE_EXPORT_TIMEOUT);
   const cookies = await exportEdgeCookiesViaExtension(profile, exe, timeoutMs);
-  if (!Array.isArray(cookies) || !cookies.length) return null;
+  if (!Array.isArray(cookies) || !cookies.length) {
+    edgeExportFailed = { key: cacheKey, at: Date.now() };
+    return null;
+  }
   edgeCookieCache = { key: cacheKey, at: Date.now(), cookies };
   return writeCookieFileFromList(cookies);
 }
 
-// 用浏览器自身以无界面临时实例启动，通过 DevTools 协议读取明文 Cookie 并写入临时 cookies.txt。
+// 用浏览器自身以无界面临时实例启动（复制 profile，适用于 Chrome 等），
+// 通过 DevTools 协议读取明文 Cookie 并写入临时 cookies.txt。
 // 返回 { file, cleanup }；不支持 / 启动失败 / 读取失败时返回 null。
 async function createBrowserCookieFile(settings, options = {}) {
   if (process.platform !== 'win32') return null;
@@ -472,21 +313,41 @@ async function createBrowserCookieFile(settings, options = {}) {
 }
 
 // 统一准备浏览器登录态：
-// - 检测到应用绑定加密（v20）：Chrome 走临时 profile + CDP；Edge 需在其未运行时用真实配置导出 cookies.txt；
-// - 否则沿用句柄复制临时 profile（浏览器锁住 Cookies 数据库时）；
-// 返回 { kind: 'file' | 'profile', cookieFile?, profilePath?, cleanup } 或 null（交给 yt-dlp 直接读取）。
-async function prepareCookieSource(settings) {
+// 1) 优先使用 OmniGrab 专用登录窗口保存的 Cookie（独立配置目录，100% 可读，不受系统 Edge/Chrome 限制）；
+// 2) 否则尝试系统浏览器：应用绑定加密时走临时实例导出 / 句柄复制 profile；
+// 返回 { kind: 'file' | 'profile', cookieFile?, profilePath?, cleanup, provider } 或 null。
+async function prepareCookieSource(settings, options = {}) {
   if (process.platform !== 'win32') return null;
+  // OmniGrab 专用登录窗口：存在已登录 Cookie 时始终优先，避免依赖系统浏览器安全限制与占用状态
+  try {
+    // 延迟加载，避免与 login-browser 循环依赖
+    // eslint-disable-next-line global-require
+    const loginBrowser = require('./login-browser');
+    const loginFile = await loginBrowser.createLoginCookieFile(options.loginOptions).catch(() => null);
+    if (loginFile) {
+      return {
+        kind: 'file',
+        cookieFile: loginFile.file,
+        cleanup: loginFile.cleanup,
+        provider: 'login',
+      };
+    }
+  } catch (_) { /* 专用登录不可用时继续尝试系统浏览器 */ }
+
   const profile = resolveChromiumProfile(settings);
   if (!profile) return null;
   if (localStateHasAppBoundEncryption(profile)) {
     const fileSource = await createBrowserCookieFile(settings).catch(() => null);
-    if (fileSource) return { kind: 'file', cookieFile: fileSource.file, cleanup: fileSource.cleanup };
+    if (fileSource) {
+      return { kind: 'file', cookieFile: fileSource.file, cleanup: fileSource.cleanup, provider: 'browser-export' };
+    }
     // Edge 的 v20 Cookie 无法通过临时 profile 副本解密，失败后不再浪费时间生成快照
     if (profile.browser === 'edge') return null;
   }
   const snapshot = createCookieSnapshot(settings);
-  if (snapshot) return { kind: 'profile', profilePath: snapshot.profilePath, cleanup: snapshot.cleanup };
+  if (snapshot) {
+    return { kind: 'profile', profilePath: snapshot.profilePath, cleanup: snapshot.cleanup, provider: 'browser-snapshot' };
+  }
   return null;
 }
 

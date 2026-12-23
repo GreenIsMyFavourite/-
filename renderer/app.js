@@ -419,12 +419,12 @@ async function analyze(rawUrl) {
     state.home.error = null;
     if (res.data && res.data.cookieSkipped) {
       if (res.data.cookieSkippedReason === 'decrypt') {
-        toast('无法直接解密浏览器 Cookie（新版浏览器应用绑定加密）：已跳过 Cookie 继续解析；公开内容不受影响，需要登录的内容请完全退出浏览器后重试，或改用 cookies.txt');
+        toast('无法自动读取浏览器 Cookie（新版浏览器应用绑定加密或安全限制）：已跳过 Cookie 继续解析；公开内容不受影响，需要登录的内容会提示打开专用登录窗口');
       } else {
-        toast('浏览器正在运行，Cookie 被占用：已自动跳过浏览器 Cookie 继续解析（公开视频不受影响；需要登录的内容请完全退出浏览器后重试，或改用 Cookie 文件）');
+        toast('浏览器正在运行或 Cookie 读取受限：已自动跳过浏览器 Cookie 继续解析（公开视频不受影响；需要登录的内容会提示打开专用登录窗口）');
       }
-    } else if (res.data && res.data.browserClosedForCookies) {
-      toast(`已关闭 ${res.data.browserClosedForCookies} 并通过临时实例读取登录 Cookie，解析成功`);
+    } else if (res.data && res.data.dedicatedLogin) {
+      toast('已通过 OmniGrab 专用登录窗口读取登录 Cookie，解析成功', 'success');
     }
     initHomeSelection(res.data);
     renderHomeResult();

@@ -793,22 +793,29 @@ class DownloadManager extends EventEmitter {
             continue;
           }
           lastError = err;
-          const skippedCookieNeedsLogin = task._noCookie && isLoginRequired(`${err.raw || ''}\n${err.message || ''}`);
-          // 浏览器运行中/加密导致 Cookie 被跳过，但内容实际需要登录：与解析阶段一致，
-          // 询问用户是否关闭浏览器后自动重新带 Cookie 下载，而不是直接失败让用户手动重试
-          if (skippedCookieNeedsLogin && !task._cookiePromptTried && this._cookiePrompt
-            && effectiveCookieMode === 'browser') {
+          const skippedCookieNeedsLogin = task._noCookie && isLoginRequired(cookieErrText);
+          // 需要登录 Cookie 但不可用：浏览器 Cookie 被跳过、专用登录 Cookie 失效，或读取到的 Cookie 中没有站点登录态
+          const cookieNeedsLogin = effectiveCookieMode === 'browser' && isLoginRequired(cookieErrText)
+            && (task._noCookie || (!cookieLocked && !cookieDecrypt));
+          // 与解析阶段一致：提示打开 OmniGrab 专用登录窗口登录一次后自动重新带 Cookie 下载，而不是直接失败
+          if (cookieNeedsLogin && !task._cookiePromptTried && this._cookiePrompt) {
             task._cookiePromptTried = true;
+            const promptReason = task._cookieSkipReason === 'decrypt'
+              ? 'decrypt' : (task._cookieSkipReason === 'locked' ? 'locked' : 'missing');
             let handled = false;
             try {
               handled = await this._cookiePrompt({
                 task: this.snapshot(task),
                 browser: String(this.settings.cookieBrowser || '').trim(),
-                reason: task._cookieSkipReason === 'decrypt' ? 'decrypt' : 'locked',
+                reason: promptReason,
+                signal: controller.signal,
               });
             } catch (promptErr) {
               this.emit('log', `处理 Cookie 弹窗失败：${promptErr.message}`, { toast: false });
             }
+            // 等待登录期间任务可能已被取消/暂停：保持取消/暂停状态，不继续下载
+            if (controller.canceled) throw new CancelError();
+            if (controller.paused) throw new PauseError();
             if (handled) {
               task._noCookie = false;
               delete task._cookieSkipReason;
@@ -821,17 +828,17 @@ class DownloadManager extends EventEmitter {
               continue;
             }
           }
-          const guidance = skippedCookieNeedsLogin
-            ? (task._cookieSkipReason === 'decrypt'
-              ? (task._cookiePromptTried
-                ? '需要登录 Cookie，但仍无法自动解密浏览器 Cookie：请稍等片刻后点击「重试」，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
-                : '需要登录 Cookie，但当前无法自动解密浏览器 Cookie（新版浏览器应用绑定加密）：请完全退出浏览器后点击「重试」（OmniGrab 会临时读取登录态），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt')
-              : (task._cookiePromptTried
-                ? '需要登录 Cookie，但关闭浏览器后仍无法读取 Cookie 数据库：请确认浏览器没有在后台自动重启后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt'
-                : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库：请完全退出浏览器后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt'))
+          const guidance = cookieNeedsLogin
+            ? (task._cookiePromptTried
+              ? '需要登录 Cookie，但未能完成专用登录窗口登录：请点击任务上的「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
+              : (task._noCookie
+                ? (task._cookieSkipReason === 'decrypt'
+                  ? '需要登录 Cookie，但无法自动读取浏览器 Cookie（新版浏览器应用绑定加密或安全限制）：请点击「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
+                  : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库，无法自动读取：请点击「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt')
+                : '需要登录 Cookie，但当前 Cookie 中没有该站点的登录状态：请点击「重试」并在提示中打开「专用登录窗口」登录一次，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'))
             : '';
-          task.error = clampErrorRaw(skippedCookieNeedsLogin ? guidance : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
-          if (skippedCookieNeedsLogin) finalErrorText = task.error;
+          task.error = clampErrorRaw(cookieNeedsLogin ? guidance : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
+          if (cookieNeedsLogin) finalErrorText = task.error;
           task.errorRaw = clampErrorRaw(err.raw || '');
           task.bytesDone = 0;
           task.bytesTotal = 0;

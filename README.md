@@ -113,7 +113,7 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
 
 ## 网络与 Cookie
 
-- **代理**：`http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。原生下载走 undici 全局 Dispatcher，yt-dlp 追加 `--proxy`。留空不使用代理，保存后对新任务生效。
+- **代理**：`http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。原生下载走 undici 全局 Dispatcher，yt-dlp 追加 `--proxy`。留空不使用代理，保存后对新任务生效。yt-dlp 任务经代理下载时若与视频 CDN 的连接被中断（如哔哩哔哩 PCDN 节点返回 SSL/TLS EOF），会自动改为直连并重新计次重试一次。
 - **Cookie**：
   - 不使用（默认）
   - Cookie 文件：Netscape 格式 `cookies.txt`，传给 `--cookies`

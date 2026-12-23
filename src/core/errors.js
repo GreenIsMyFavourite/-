@@ -97,6 +97,12 @@ const RULES = [
     retryable: true,
   },
   {
+    re: /EOF occurred in violation of protocol|UNEXPECTED_EOF_WHILE_READING|SSL: |Connection reset by peer|Connection aborted|Remote end closed connection/i,
+    message: '下载连接被中断（SSL/TLS 连接异常）',
+    hint: '常见于代理节点无法访问视频 CDN，可尝试关闭代理或更换节点后重试',
+    retryable: true,
+  },
+  {
     re: /timed out|ETIMEDOUT|timeout|Timeout/i,
     message: '网络请求超时',
     hint: '请检查网络连接或代理设置后重试',

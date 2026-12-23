@@ -98,8 +98,14 @@ function appendPluginArgs(args, settings) {
 }
 
 // overrides.referer / overrides.userAgent：undefined 表示回退到全局设置，null 或 '' 表示不发送
+// overrides.proxy：undefined 表示回退到全局设置，null 或 '' 表示强制直连（传空 --proxy 屏蔽环境变量代理）
 function appendNetworkArgs(args, settings, cookieMode, overrides = {}) {
-  if (settings.proxyUrl) args.push('--proxy', String(settings.proxyUrl).trim());
+  if (overrides.proxy === null || overrides.proxy === '') {
+    args.push('--proxy', '');
+  } else {
+    const proxy = overrides.proxy === undefined ? settings.proxyUrl : overrides.proxy;
+    if (proxy) args.push('--proxy', String(proxy).trim());
+  }
   const referer = cleanHeaderValue(overrides.referer === undefined ? settings.referer : overrides.referer);
   const userAgent = cleanHeaderValue(overrides.userAgent === undefined ? settings.userAgent : overrides.userAgent);
   if (referer) args.push('--referer', referer);

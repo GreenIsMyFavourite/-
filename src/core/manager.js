@@ -31,6 +31,14 @@ function cleanHeader(value) {
   return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
 
+// 代理链路异常（TLS 被重置、CDN 无法经代理访问等）：用于判断是否值得改直连再试一次
+const DIRECT_FALLBACK_RE = /EOF occurred in violation of protocol|UNEXPECTED_EOF_WHILE_READING|SSL[:_ ]|TLS|Connection reset|Connection aborted|Remote end closed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timed out|Timeout|Unable to connect|ProxyError|Tunnel connection failed|getaddrinfo|ENOTFOUND|Unable to download webpage|failed to resolve|proxy/i;
+
+function canFallbackToDirect(err) {
+  const text = `${(err && err.message) || ''}\n${(err && err.raw) || ''}`;
+  return DIRECT_FALLBACK_RE.test(text);
+}
+
 // 嗅探到的 Cookie 原样作为请求头使用；去掉换行避免头注入
 function cleanCookie(value) {
   return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -591,7 +599,9 @@ class DownloadManager extends EventEmitter {
     let lastError = null;
 
     try {
-      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      let attempt = 0;
+      while (attempt < maxAttempts) {
+        attempt += 1;
         task.attempt = attempt;
         try {
           await Downloader.download(ctx);
@@ -614,6 +624,17 @@ class DownloadManager extends EventEmitter {
           task.eta = 0;
           this.emitEvent('status', task);
           if (err.retryable === false) break;
+          // 走代理时若视频 CDN 连接被中断（如哔哩哔哩的 PCDN 节点），自动改为直连并重新计次
+          if (this.settings.proxyUrl && !task._noProxy && canFallbackToDirect(err)) {
+            task._noProxy = true;
+            task.error = '';
+            task.errorRaw = '';
+            task.attempt = 0;
+            attempt -= 1;
+            this.emit('log', `任务 ${task.id} 经代理下载失败（${err.message}），自动改为直连重试：${task.filename || task.title || ''}`);
+            await sleep(300);
+            continue;
+          }
           if (attempt < maxAttempts) await sleep(700 * attempt);
         }
       }
@@ -652,6 +673,7 @@ class DownloadManager extends EventEmitter {
       }
       delete task._resumeAfterPause;
       delete task._controller;
+      delete task._noProxy;
       delete task._emitProgress;
       delete task._samples;
       this.running -= 1;

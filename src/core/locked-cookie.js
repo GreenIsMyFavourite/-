@@ -88,6 +88,55 @@ function findCookieDb(profileDir) {
   return null;
 }
 
+// 未指定配置名时优先读取 Local State 的 last_used 配置，其次选 Cookies 最近更新的配置，最后退回 Default
+function pickDefaultProfile(userDataDir) {
+  let lastUsed = '';
+  try {
+    const raw = fs.readFileSync(path.join(userDataDir, 'Local State'), 'utf8');
+    const state = JSON.parse(raw);
+    lastUsed = String((state && state.profile && state.profile.last_used) || '').trim();
+  } catch (_) { /* ignore */ }
+  if (lastUsed && findCookieDb(path.join(userDataDir, lastUsed))) return lastUsed;
+  let best = '';
+  let bestTime = -1;
+  try {
+    for (const entry of fs.readdirSync(userDataDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(userDataDir, entry.name);
+      const db = findCookieDb(dir);
+      if (!db) continue;
+      let mtime = 0;
+      try { mtime = fs.statSync(db).mtimeMs; } catch (_) { /* ignore */ }
+      if (mtime > bestTime) { bestTime = mtime; best = entry.name; }
+    }
+  } catch (_) { /* ignore */ }
+  if (best) return best;
+  return fs.existsSync(path.join(userDataDir, 'Default')) ? 'Default' : '';
+}
+
+// 解析浏览器配置目录：支持绝对配置目录、配置名称或留空自动识别最近使用的配置
+function resolveChromiumProfile(settings) {
+  const browser = String((settings && settings.cookieBrowser) || '').trim().toLowerCase();
+  const profileSetting = String((settings && settings.cookieProfile) || '').trim();
+  const defaultUserData = chromiumUserDataDir(browser);
+  let profileDir;
+  let userDataDir;
+  if (profileSetting && path.isAbsolute(profileSetting)) {
+    profileDir = profileSetting;
+    userDataDir = findUserDataForProfile(profileDir) || path.dirname(profileDir);
+  } else {
+    if (!defaultUserData) return null;
+    userDataDir = defaultUserData;
+    const profileName = profileSetting || pickDefaultProfile(userDataDir);
+    if (!profileName) return null;
+    profileDir = path.join(userDataDir, profileName);
+  }
+  if (!fs.existsSync(profileDir)) return null;
+  const cookieDb = findCookieDb(profileDir);
+  if (!cookieDb) return null;
+  return { browser, profileDir, userDataDir, cookieDb };
+}
+
 function isFileLocked(filePath) {
   try {
     const fd = fs.openSync(filePath, 'r');
@@ -209,22 +258,9 @@ function readLockedFile(filePath, exeNames) {
 function createCookieSnapshot(settings) {
   try {
     if (process.platform !== 'win32') return null;
-    const browser = String((settings && settings.cookieBrowser) || '').trim().toLowerCase();
-    const profileSetting = String((settings && settings.cookieProfile) || '').trim();
-    const defaultUserData = chromiumUserDataDir(browser);
-    let profileDir;
-    let userDataDir;
-    if (profileSetting && path.isAbsolute(profileSetting)) {
-      profileDir = profileSetting;
-      userDataDir = findUserDataForProfile(profileDir) || path.dirname(profileDir);
-    } else {
-      if (!defaultUserData) return null;
-      userDataDir = defaultUserData;
-      profileDir = path.join(userDataDir, profileSetting || 'Default');
-    }
-    if (!fs.existsSync(profileDir)) return null;
-    const cookieDb = findCookieDb(profileDir);
-    if (!cookieDb) return null;
+    const profile = resolveChromiumProfile(settings);
+    if (!profile) return null;
+    const { browser, profileDir, userDataDir, cookieDb } = profile;
     if (!isFileLocked(cookieDb)) return null;
     const info = getBrowserInfo(browser);
     const data = readLockedFile(cookieDb, info.processes);
@@ -261,6 +297,9 @@ module.exports = {
   chromiumUserDataDir,
   findCookieDb,
   findLocalState,
+  findUserDataForProfile,
+  pickDefaultProfile,
+  resolveChromiumProfile,
   isFileLocked,
   readLockedFile,
   stableSuffix,

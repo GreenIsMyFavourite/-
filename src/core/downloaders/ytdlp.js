@@ -12,6 +12,7 @@ const {
 } = require('../ytdlp');
 const { friendlyError, extractErrorRaw } = require('../errors');
 const { createCookieSnapshot } = require('../locked-cookie');
+const { prepareCookieSource } = require('../browser-cookies');
 
 const PROG_PREFIX = '__PROG__|';
 const ITEM_PREFIX = '__ITEM__|';
@@ -29,7 +30,7 @@ function buildOutputTemplate(task) {
   return '%(title)s.%(ext)s';
 }
 
-function buildDownloadArgs(ctx) {
+function buildDownloadArgs(ctx, cookieSource) {
   const { task, settings, tools } = ctx;
   const tool = tools && tools.ytdlp;
   const exe = (tool && (tool.runPath || tool.path)) || settings.ytdlpPath || 'yt-dlp';
@@ -93,23 +94,38 @@ function buildDownloadArgs(ctx) {
 
   appendPluginArgs(args, settings);
   appendJsRuntimeArgs(args, tools);
-  // 浏览器正在运行并锁住 Cookie 数据库时，直接读取句柄复制品供 yt-dlp 使用（无需关闭浏览器）
-  let cookieSnapshot = null;
+  // 浏览器 Cookie：优先使用 prepareCookieSource 的结果（应用绑定加密时是临时 cookies.txt，
+  // 浏览器锁住数据库时是句柄复制出的临时 profile）；未传入时退回旧的同步句柄副本逻辑
   const effectiveCookieMode = task.cookieMode && task.cookieMode !== 'inherit'
     ? task.cookieMode : settings.cookieMode;
-  if (!task._noCookie && effectiveCookieMode === 'browser') {
-    cookieSnapshot = createCookieSnapshot(settings);
+  const useBrowserCookies = !task._noCookie && effectiveCookieMode === 'browser';
+  let source = cookieSource;
+  if (source === undefined) {
+    if (useBrowserCookies) {
+      const snapshot = createCookieSnapshot(settings);
+      source = snapshot ? { kind: 'profile', profilePath: snapshot.profilePath, cleanup: snapshot.cleanup } : null;
+    } else {
+      source = null;
+    }
   }
+  let cookieCleanup = null;
   try {
-    appendNetworkArgs(args, settings, task._noCookie ? 'none' : task.cookieMode, {
+    const overrides = {
       referer: task.referer || undefined,
       userAgent: task.userAgent || undefined,
       proxy: task._noProxy ? null : undefined,
       cookies: task._noCookie ? false : undefined,
-      cookieProfile: cookieSnapshot ? cookieSnapshot.profilePath : undefined,
-    });
+    };
+    if (useBrowserCookies && source && source.kind === 'file') {
+      overrides.cookieFile = source.cookieFile;
+      cookieCleanup = source.cleanup || null;
+    } else if (useBrowserCookies && source && source.kind === 'profile') {
+      overrides.cookieProfile = source.profilePath;
+      cookieCleanup = source.cleanup || null;
+    }
+    appendNetworkArgs(args, settings, task._noCookie ? 'none' : task.cookieMode, overrides);
   } catch (err) {
-    if (cookieSnapshot) cookieSnapshot.cleanup();
+    if (source && source.cleanup) { try { source.cleanup(); } catch (_) { /* ignore */ } }
     throw err;
   }
   // 网页嗅探带入的 Cookie（yt-dlp 支持 --add-headers 传递 Cookie 头）
@@ -124,7 +140,7 @@ function buildDownloadArgs(ctx) {
   if (task.urlsFile) args.push('-a', task.urlsFile);
   else args.push(task.url);
 
-  return { args, dir, exe, cleanup: cookieSnapshot ? cookieSnapshot.cleanup : null };
+  return { args, dir, exe, cleanup: cookieCleanup || null };
 }
 
 function parseNumber(value) {
@@ -136,10 +152,19 @@ function parseNumber(value) {
 
 class YtdlpDownloader {
   static async download(ctx) {
-    const { task, signal, pauseSignal, onProgress, onOutputPath } = ctx;
+    const { task, settings, signal, pauseSignal, onProgress, onOutputPath } = ctx;
+    const effectiveCookieMode = task.cookieMode && task.cookieMode !== 'inherit'
+      ? task.cookieMode : settings.cookieMode;
+    let cookieSource = { kind: 'none', cleanup: null };
+    if (!task._noCookie && effectiveCookieMode === 'browser') {
+      try {
+        const prepared = await prepareCookieSource(settings);
+        if (prepared) cookieSource = prepared;
+      } catch (_) { /* 回退到 yt-dlp 直接读取浏览器 Cookie */ }
+    }
     let prepared;
     try {
-      prepared = buildDownloadArgs(ctx);
+      prepared = buildDownloadArgs(ctx, cookieSource);
     } catch (err) {
       // 配置类错误（如 Cookie 文件缺失）无需重试
       err.retryable = false;

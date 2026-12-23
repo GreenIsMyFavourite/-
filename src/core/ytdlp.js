@@ -4,9 +4,9 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { killTree, cleanHeaderValue } = require('./utils');
-const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked, isLoginRequired } = require('./errors');
+const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked, isCookieDecryptFailed, isLoginRequired } = require('./errors');
 const { browserLabel } = require('./browser');
-const { createCookieSnapshot } = require('./locked-cookie');
+const { createBrowserCookieFile, prepareCookieSource } = require('./browser-cookies');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -119,6 +119,12 @@ function appendNetworkArgs(args, settings, cookieMode, overrides = {}) {
   } else if (mode === 'browser') {
     const browser = String(settings.cookieBrowser || '').trim();
     if (!browser) throw fatalError('未选择要读取 Cookie 的浏览器', '请到「设置 → 网络 → Cookie」选择浏览器');
+    // overrides.cookieFile：浏览器临时实例导出的 cookies.txt（应用绑定加密时使用）
+    const cookieFile = String(overrides.cookieFile || '').trim();
+    if (cookieFile && fs.existsSync(cookieFile)) {
+      args.push('--cookies', cookieFile);
+      return mode;
+    }
     // overrides.cookieProfile：浏览器占用 Cookie 数据库时，改为读取句柄复制出来的临时 profile
     const profile = overrides.cookieProfile !== undefined
       ? String(overrides.cookieProfile || '').trim()
@@ -540,29 +546,65 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
 
   const netArgs = [];
   let mode = 'none';
-  let cookieSnapshot = null;
+  const cleanups = [];
+  const runCleanups = () => {
+    while (cleanups.length) {
+      const fn = cleanups.pop();
+      try { fn(); } catch (_) { /* ignore */ }
+    }
+  };
+  const applyCookieSource = (targetArgs, source) => {
+    targetArgs.length = 0;
+    const overrides = { referer: null, userAgent: null };
+    if (source.kind === 'file') overrides.cookieFile = source.cookieFile;
+    else if (source.kind === 'profile') overrides.cookieProfile = source.profilePath;
+    appendNetworkArgs(targetArgs, settings, cookieMode, overrides);
+  };
+  let cookieSource = null;
+  let usedCdpFile = false;
   try {
     mode = appendNetworkArgs(netArgs, settings, cookieMode, { referer: null, userAgent: null });
-    // 浏览器正在运行并锁住 Cookie 数据库时，直接读取句柄复制品，不关闭浏览器也能携带登录 Cookie
+    // 浏览器正在运行并锁住 Cookie 数据库时，直接读取句柄复制品，不关闭浏览器也能携带登录 Cookie；
+    // 新版 Chrome / Edge 启用应用绑定加密（v20）时，改为通过浏览器临时实例导出 cookies.txt
     if (mode === 'browser') {
-      cookieSnapshot = createCookieSnapshot(settings);
-      if (cookieSnapshot) {
-        netArgs.length = 0;
-        appendNetworkArgs(netArgs, settings, cookieMode, {
-          referer: null, userAgent: null, cookieProfile: cookieSnapshot.profilePath,
-        });
+      cookieSource = await prepareCookieSource(settings).catch(() => null);
+      if (cookieSource) {
+        if (cookieSource.kind === 'file') usedCdpFile = true;
+        if (cookieSource.cleanup) cleanups.push(cookieSource.cleanup);
+        applyCookieSource(netArgs, cookieSource);
       }
     }
     let res = await runOnce(buildArgs(netArgs));
     let cookieSkipped = false;
+    let cookieSkipReason = '';
     if (!res.ok && !res.aborted && mode === 'browser') {
       const firstRaw = extractErrorRaw(res.stderr, res.stdout);
-      if (isCookieDbLocked(firstRaw)) {
-        // 无法通过句柄复制读取（例如不支持的浏览器）：自动改为不带 Cookie 重试一次
-        const retryNetArgs = [];
-        appendNetworkArgs(retryNetArgs, settings, cookieMode, { referer: null, userAgent: null, cookies: false });
-        res = await runOnce(buildArgs(retryNetArgs));
-        cookieSkipped = true;
+      const lockedFirst = isCookieDbLocked(firstRaw);
+      const decryptFirst = isCookieDecryptFailed(firstRaw);
+      if (decryptFirst && !usedCdpFile) {
+        // yt-dlp 无法解密 Cookie（例如应用绑定加密）：用浏览器临时实例导出 cookies.txt 再试一次
+        const fileSource = await createBrowserCookieFile(settings).catch(() => null);
+        if (fileSource) {
+          usedCdpFile = true;
+          cleanups.push(fileSource.cleanup);
+          const retryArgs = [];
+          applyCookieSource(retryArgs, { kind: 'file', cookieFile: fileSource.file });
+          const retryRes = await runOnce(buildArgs(retryArgs));
+          if (retryRes.ok && !retryRes.aborted) res = retryRes;
+        }
+      }
+      if (!res.ok && !res.aborted) {
+        const retryRaw = extractErrorRaw(res.stderr, res.stdout);
+        const stillLocked = lockedFirst || isCookieDbLocked(retryRaw);
+        const stillDecrypt = decryptFirst || isCookieDecryptFailed(retryRaw);
+        if (stillLocked || stillDecrypt) {
+          // 无法通过句柄复制 / 临时实例读取：退回不带 Cookie 重试一次
+          const retryNetArgs = [];
+          appendNetworkArgs(retryNetArgs, settings, cookieMode, { referer: null, userAgent: null, cookies: false });
+          res = await runOnce(buildArgs(retryNetArgs));
+          cookieSkipped = true;
+          cookieSkipReason = stillDecrypt ? 'decrypt' : 'locked';
+        }
       }
     }
     if (res.aborted) {
@@ -576,15 +618,20 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
       const err = new Error(friendly.message);
       err.friendly = friendly;
       err.raw = raw;
-      // 浏览器占用 Cookie 数据库导致跳过 Cookie，而站点随后又要求登录（如 YouTube 的机器人验证）：
-      // 标记出来，让主进程询问是否关闭浏览器后重新读取 Cookie
+      // 浏览器 Cookie 被跳过，而站点随后又要求登录（如 YouTube 的机器人验证）：给出针对性的处理建议
       if (cookieSkipped && mode === 'browser' && isLoginRequired(raw)) {
         const browser = String(settings.cookieBrowser || '').trim();
         const label = browserLabel(browser);
-        err.code = 'cookie-locked-login';
-        err.browser = browser;
-        err.message = `该内容需要登录 Cookie，但 ${label} 正在运行占用了 Cookie 数据库`;
-        err.hint = `请完全退出 ${label} 后重试，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
+        if (cookieSkipReason === 'decrypt') {
+          err.code = 'cookie-decrypt-login';
+          err.message = `该内容需要登录 Cookie，但当前无法自动解密 ${label} 的 Cookie（新版浏览器应用绑定加密）`;
+          err.hint = `请在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt，或确认 ${label} 安装完整且已登录后重试`;
+        } else {
+          err.code = 'cookie-locked-login';
+          err.browser = browser;
+          err.message = `该内容需要登录 Cookie，但 ${label} 正在运行占用了 Cookie 数据库`;
+          err.hint = `请完全退出 ${label} 后重试，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
+        }
         err.retryable = false;
         err.friendly = { message: err.message, hint: err.hint, retryable: false, raw };
       }
@@ -603,16 +650,17 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
     }
 
     const result = normalizeInfo(info, { url });
-    if (cookieSkipped) result.cookieSkipped = true;
-    if (cookieSnapshot) result.cookieExtracted = true;
+    if (cookieSkipped) {
+      result.cookieSkipped = true;
+      if (cookieSkipReason) result.cookieSkippedReason = cookieSkipReason;
+    }
+    if (cookieSource || usedCdpFile) result.cookieExtracted = true;
     if (thumbnail && result.thumbnail) {
       result.thumbData = await fetchThumbData(result.thumbnail, result.webpageUrl || url, signal);
     }
     return result;
   } finally {
-    if (cookieSnapshot) {
-      try { cookieSnapshot.cleanup(); } catch (_) { /* ignore */ }
-    }
+    runCleanups();
   }
 }
 

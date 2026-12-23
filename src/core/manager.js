@@ -8,7 +8,7 @@ const {
   uid, sleep, detectType, sanitizeFilename, filenameFromUrl, CancelError, PauseError,
   stripKnownExt, cleanHeaderValue,
 } = require('./utils');
-const { isCookieDbLocked, isLoginRequired } = require('./errors');
+const { isCookieDbLocked, isCookieDecryptFailed, isLoginRequired } = require('./errors');
 const {
   MediaStore, thumbKeyFor, missingState, firstExistingOutput,
 } = require('./media-store');
@@ -750,17 +750,23 @@ class DownloadManager extends EventEmitter {
         } catch (err) {
           if (controller.canceled || err instanceof CancelError) throw err;
           if (err instanceof PauseError || controller.paused) throw new PauseError();
-          // 浏览器正在运行锁住 Cookie 数据库：自动改为不带浏览器 Cookie 重试，不消耗重试次数
+          // 浏览器 Cookie 不可用（数据库被占用 / 应用绑定加密无法解密）：自动改为不带浏览器 Cookie 重试，不消耗重试次数
           const effectiveCookieMode = task.cookieMode && task.cookieMode !== 'inherit'
             ? task.cookieMode : this.settings.cookieMode;
-          if (effectiveCookieMode === 'browser' && !task._noCookie && isCookieDbLocked(`${err.raw || ''}\n${err.message || ''}`)) {
+          const cookieErrText = `${err.raw || ''}\n${err.message || ''}`;
+          const cookieLocked = isCookieDbLocked(cookieErrText);
+          const cookieDecrypt = !cookieLocked && isCookieDecryptFailed(cookieErrText);
+          if (effectiveCookieMode === 'browser' && !task._noCookie && (cookieLocked || cookieDecrypt)) {
             task._noCookie = true;
+            task._cookieSkipReason = cookieDecrypt ? 'decrypt' : 'locked';
             task.error = '';
             task.errorRaw = '';
             task.attempt = 0;
             attempt -= 1;
             this.emitEvent('status', task);
-            this.emit('log', `任务 ${task.id} 浏览器 Cookie 数据库被占用，已自动改为不带 Cookie 重试；如需登录态请退出浏览器或改用 Cookie 文件：${task.filename || task.title || ''}`);
+            this.emit('log', cookieDecrypt
+              ? `任务 ${task.id} 无法解密浏览器 Cookie，已自动改为不带 Cookie 重试；如需登录态请改用导出的 cookies.txt：${task.filename || task.title || ''}`
+              : `任务 ${task.id} 浏览器 Cookie 数据库被占用，已自动改为不带 Cookie 重试；如需登录态请退出浏览器或改用 Cookie 文件：${task.filename || task.title || ''}`);
             await sleep(300);
             continue;
           }
@@ -782,7 +788,9 @@ class DownloadManager extends EventEmitter {
           lastError = err;
           const skippedCookieNeedsLogin = task._noCookie && isLoginRequired(`${err.raw || ''}\n${err.message || ''}`);
           task.error = clampErrorRaw(skippedCookieNeedsLogin
-            ? '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库：请完全退出浏览器后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt'
+            ? (task._cookieSkipReason === 'decrypt'
+              ? '需要登录 Cookie，但当前无法自动解密浏览器 Cookie（新版浏览器应用绑定加密）：请在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt 后点击「重试」'
+              : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库：请完全退出浏览器后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt')
             : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
           task.errorRaw = clampErrorRaw(err.raw || '');
           task.bytesDone = 0;
@@ -832,6 +840,7 @@ class DownloadManager extends EventEmitter {
       delete task._controller;
       delete task._noProxy;
       delete task._noCookie;
+      delete task._cookieSkipReason;
       delete task._emitProgress;
       delete task._samples;
       this.running = Math.max(0, this.running - 1);

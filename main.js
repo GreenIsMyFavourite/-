@@ -75,7 +75,7 @@ function cleanupStaleCookieSnapshots() {
     const tmp = os.tmpdir();
     const cutoff = Date.now() - 60 * 60 * 1000;
     for (const name of fs.readdirSync(tmp)) {
-      if (!name.startsWith('omnigrab-ck-')) continue;
+      if (!name.startsWith('omnigrab-ck-') && !name.startsWith('omnigrab-cdp-')) continue;
       const full = path.join(tmp, name);
       try {
         if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
@@ -412,8 +412,12 @@ function bindIpc() {
         if (data) data.browserClosedForCookies = info.label;
       }
       if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
-      if (data.cookieSkipped) log('WARN', `解析 ${url} 时浏览器 Cookie 数据库被占用，已自动跳过浏览器 Cookie 重试`);
-      if (data.cookieExtracted) log('INFO', `解析 ${url} 时浏览器正在占用 Cookie 数据库，已直接读取句柄副本（无需关闭浏览器）`);
+      if (data.cookieSkipped) {
+        log('WARN', data.cookieSkippedReason === 'decrypt'
+          ? `解析 ${url} 时浏览器 Cookie 无法解密，已自动跳过浏览器 Cookie 重试`
+          : `解析 ${url} 时浏览器 Cookie 数据库被占用，已自动跳过浏览器 Cookie 重试`);
+      }
+      if (data.cookieExtracted) log('INFO', `解析 ${url} 时已直接读取浏览器登录 Cookie（句柄副本或浏览器临时实例，无需关闭浏览器）`);
       log('INFO', `解析成功：${data.title}（${data.isPlaylist ? `${data.entryCount} 项列表` : `${data.maxHeight || '?'}P`}）`);
       return { ok: true, data };
     } catch (err) {

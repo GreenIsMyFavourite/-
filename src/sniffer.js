@@ -135,6 +135,20 @@ function normalizeUrl(input) {
   }
 }
 
+// 比较是否为同一页面（忽略 #hash 锚点变化，避免页内跳转误清空列表）
+function pageKey(rawUrl) {
+  const text = String(rawUrl || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = new URL(text);
+    parsed.hash = '';
+    return parsed.toString();
+  } catch (_) {
+    const hash = text.indexOf('#');
+    return hash >= 0 ? text.slice(0, hash) : text;
+  }
+}
+
 function buildChromeUserAgent() {
   const chrome = String(process.versions.chrome || '138.0.0.0');
   return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chrome} Safari/537.36`;
@@ -205,6 +219,7 @@ class Sniffer {
     this.ses = null;
     this._attached = false;
     this._pending = new Map();
+    this._navId = 0;
     this._itemsTimer = null;
     this._titleTimer = null;
     this._titleLateTimer = null;
@@ -283,6 +298,7 @@ class Sniffer {
           ext,
           ua: '',
           at: Date.now(),
+          navId: this._navId,
         };
         this._pending.set(details.id, pending);
         if (this._pending.size > MAX_PENDING) {
@@ -321,13 +337,16 @@ class Sniffer {
       callback({});
       try {
         if (details.statusCode < 200 || details.statusCode >= 400) return;
-        const pending = this._pending.get(details.id) || {
+        const pending = this._pending.get(details.id);
+        // 页面已跳转：丢弃上一页面发出的、延迟返回的响应，避免旧页面视频混入新页面列表
+        if (pending && pending.navId !== undefined && pending.navId !== this._navId) return;
+        const meta = pending || {
           url: details.url, referer: details.referer || '', resourceType: details.resourceType || '',
           ext: urlExt(details.url), ua: '',
         };
         const contentType = headerValue(details.responseHeaders, 'content-type');
         const size = Number(headerValue(details.responseHeaders, 'content-length')) || 0;
-        const info = classify(details.url, contentType, pending.resourceType);
+        const info = classify(details.url, contentType, meta.resourceType);
         if (!info) return;
         this._commit({
           url: details.url,
@@ -336,9 +355,9 @@ class Sniffer {
           label: info.label,
           contentType,
           size,
-          referer: pending.referer,
-          resourceType: pending.resourceType,
-          ua: pending.ua,
+          referer: meta.referer,
+          resourceType: meta.resourceType,
+          ua: meta.ua,
         });
       } catch (err) {
         this.log('WARN', `嗅探响应处理失败：${err.message}`);
@@ -545,6 +564,27 @@ class Sniffer {
     this._scheduleItems();
   }
 
+  // 主框架导航到新页面：清空上一页面的条目与在途请求，让列表只展示当前页面嗅探到的视频
+  _beginNavigation(nextUrl) {
+    const nextKey = pageKey(nextUrl);
+    const changed = nextKey !== pageKey(this.pageUrl);
+    this._navId += 1;
+    this._pending.clear();
+    this._clearTitleTimers();
+    this._titleToken += 1;
+    if (changed) {
+      if (this.items.length || this.byUrl.size) {
+        this.items = [];
+        this.byUrl.clear();
+        this._scheduleItems();
+      }
+      this.pageUrl = String(nextUrl || '').trim();
+      this.pageTitle = '';
+      this._updateWindowTitle();
+    }
+    return changed;
+  }
+
   /* ===================== 浏览窗口 ===================== */
   async open(rawUrl) {
     const target = rawUrl ? normalizeUrl(rawUrl) : '';
@@ -642,19 +682,17 @@ class Sniffer {
     wc.on('dom-ready', () => {
       this._scheduleTitleExtract(400);
     });
-    wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    wc.on('did-start-navigation', (_event, nextUrl, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace) return;
-      // 新页面开始加载：旧标题与待执行的提取一律作废
-      this._clearTitleTimers();
-      this._titleToken += 1;
-      if (this.error) {
-        this.error = '';
-        this.emitState();
-      }
+      // 新页面开始加载：作废旧标题与待执行提取；跳转到不同页面时清空上一页的嗅探条目
+      this._beginNavigation(nextUrl);
+      if (this.error) this.error = '';
+      this.emitState();
     });
     wc.on('did-navigate', (_event, nextUrl) => {
+      if (pageKey(nextUrl) !== pageKey(this.pageUrl)) this._beginNavigation(nextUrl);
       this.pageUrl = nextUrl;
-      this.pageTitle = '';
+      this.pageTitle = this.pageTitle || '';
       this.syncNav();
       this._updateWindowTitle();
       this._backfillPageMeta();
@@ -663,7 +701,14 @@ class Sniffer {
     });
     wc.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
       if (!isMainFrame) return;
-      this.pageUrl = nextUrl;
+      if (pageKey(nextUrl) !== pageKey(this.pageUrl)) {
+        // 单页应用路由切换：同样按新页面刷新列表
+        this._beginNavigation(nextUrl);
+        this.pageUrl = nextUrl;
+        this._scheduleItems();
+      } else {
+        this.pageUrl = nextUrl;
+      }
       this.syncNav();
       this._scheduleTitleExtract(400);
       this._backfillPageMeta();
@@ -712,6 +757,7 @@ class Sniffer {
   _detachView() {
     this._clearTitleTimers();
     this._titleToken += 1;
+    this._navId += 1;
     const view = this.view;
     this.view = null;
     this._pending.clear();
@@ -794,6 +840,14 @@ class Sniffer {
       }
       this.error = '';
       this.hasPage = true;
+      // 主动打开新地址：清空上一页面的嗅探条目，新页面加载后只展示本次捕获的结果
+      this._navId += 1;
+      this._pending.clear();
+      if (this.items.length || this.byUrl.size) {
+        this.items = [];
+        this.byUrl.clear();
+        this._scheduleItems();
+      }
       this.pageUrl = url;
       this.pageTitle = '';
       this._clearTitleTimers();
@@ -801,7 +855,6 @@ class Sniffer {
       this.loading = true;
       this.canGoBack = false;
       this.canGoForward = false;
-      this._pending.clear();
       this._layout();
       this.log('INFO', `嗅探窗口打开：${url}`);
       wc.loadURL(url).catch(() => { /* did-fail-load 会给出错误 */ });

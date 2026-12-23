@@ -3,8 +3,12 @@
 // 浏览器占用 Cookie 数据库时的识别与「跳过 Cookie」参数单元测试
 const assert = require('node:assert/strict');
 const { appendNetworkArgs } = require('../src/core/ytdlp');
-const { friendlyError, isCookieDbLocked, isLoginRequired } = require('../src/core/errors');
+const { friendlyError, isCookieDbLocked, isCookieDecryptFailed, isLoginRequired } = require('../src/core/errors');
 const { getBrowserInfo, browserLabel, closeBrowser } = require('../src/core/browser');
+const { toNetscapeCookies } = require('../src/core/browser-cookies');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const raw = 'ERROR: Could not copy Chrome cookie database. See  https://github.com/yt-dlp/yt-dlp/issues/7271  for more info';
 assert.equal(isCookieDbLocked(raw), true, '应识别 yt-dlp 的 Cookie 数据库占用错误');
@@ -35,6 +39,42 @@ assert.ok(skipped.includes('--proxy'), '跳过 Cookie 时仍应保留代理设�
 const skippedWithFile = [];
 appendNetworkArgs(skippedWithFile, { ...settings, cookieMode: 'file', cookieFile: __filename }, 'inherit', { cookies: false });
 assert.ok(!skippedWithFile.includes('--cookies'), '跳过 Cookie 时文件模式同样跳过');
+
+// 应用绑定加密（v20）回退：临时 cookies.txt 替代 --cookies-from-browser
+const cdpFile = path.join(os.tmpdir(), `og-cookie-test-${process.pid}.txt`);
+fs.writeFileSync(cdpFile, '# Netscape HTTP Cookie File\n');
+try {
+  const fromFile = [];
+  const modeFile = appendNetworkArgs(fromFile, settings, 'inherit', { cookieFile: cdpFile });
+  assert.equal(modeFile, 'browser');
+  assert.ok(fromFile.includes('--cookies'), '传入临时 Cookie 文件时应使用 --cookies');
+  assert.equal(fromFile[fromFile.indexOf('--cookies') + 1], cdpFile);
+  assert.ok(!fromFile.includes('--cookies-from-browser'), '不应同时带 --cookies-from-browser');
+} finally {
+  fs.rmSync(cdpFile, { force: true });
+}
+
+// 解密失败识别与提示
+const decryptRaw = 'ERROR: Failed to decrypt with DPAPI. See https://github.com/yt-dlp/yt-dlp/issues/10927 for more info';
+assert.equal(isCookieDecryptFailed(decryptRaw), true, '应识别 DPAPI / 应用绑定加密解密失败');
+assert.equal(isCookieDecryptFailed(raw), false, 'Cookie 数据库占用不应识别为解密失败');
+assert.equal(isCookieDbLocked(decryptRaw), false);
+const decryptFriendly = friendlyError(decryptRaw, 'download');
+assert.match(decryptFriendly.message, /无法解密浏览器 Cookie/);
+assert.match(decryptFriendly.hint, /cookies\.txt/);
+assert.equal(decryptFriendly.retryable, false);
+
+// Netscape cookies.txt 导出格式
+const netscape = toNetscapeCookies([
+  { name: 'sid', value: 'abc123', domain: '.example.com', path: '/', secure: true, expires: 1800000000.7 },
+  { name: 'pref', value: 'zh=1', domain: 'video.example.com', path: '/watch', secure: false, expires: -1 },
+  { name: '', value: 'ignored', domain: '.example.com', path: '/' },
+  { name: 'bad', value: 'x\ny', domain: '', path: '/' },
+]);
+const cookieLines = netscape.split('\n').filter((line) => line && !line.startsWith('#'));
+assert.equal(cookieLines.length, 2, '应忽略无名称或无域名的 Cookie');
+assert.equal(cookieLines[0], '.example.com\tTRUE\t/\tTRUE\t1800000000\tsid\tabc123');
+assert.equal(cookieLines[1], 'video.example.com\tFALSE\t/watch\tFALSE\t0\tpref\tzh=1');
 
 const friendly = friendlyError(raw, 'download');
 assert.match(friendly.message, /Cookie 数据库被占用/);

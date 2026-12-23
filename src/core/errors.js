@@ -12,6 +12,13 @@ function isCookieDbLocked(value) {
   return COOKIE_DB_LOCKED_RE.test(String(value || ''));
 }
 
+// 新版 Chrome / Edge 应用绑定加密（App-Bound / v20）导致 yt-dlp 无法解密 Cookie
+const COOKIE_DECRYPT_FAILED_RE = /Failed to decrypt|DPAPI|could not decrypt|app[- ]bound/i;
+
+function isCookieDecryptFailed(value) {
+  return COOKIE_DECRYPT_FAILED_RE.test(String(value || ''));
+}
+
 // 站点要求登录 / 机器人验证（通常需要携带登录 Cookie）
 const LOGIN_REQUIRED_RE = /Sign in to confirm|Login required|requires authentication|Please sign in|not logged in|You need to log in|login required|请先登录|需要登录/i;
 const AGE_RESTRICTED_RE = /age[- ]restricted|confirm your age|inappropriate for some users/i;
@@ -29,9 +36,9 @@ const RULES = [
     retryable: false,
   },
   {
-    re: /Failed to decrypt|DPAPI|keyring.*(failed|error)|could not decrypt/i,
+    re: COOKIE_DECRYPT_FAILED_RE,
     message: '无法解密浏览器 Cookie',
-    hint: 'Chrome / Edge 的 Cookie 受系统加密保护，建议改用浏览器插件导出的 cookies.txt',
+    hint: '新版 Chrome / Edge 使用应用绑定加密，外部程序无法直接解密；可保持浏览器安装完整后重试，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt',
     retryable: false,
   },
   {
@@ -227,5 +234,6 @@ module.exports = {
   fatalError,
   stripPrefixes,
   isCookieDbLocked,
+  isCookieDecryptFailed,
   isLoginRequired,
 };

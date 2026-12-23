@@ -7,7 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   createCookieSnapshot, chromiumUserDataDir, findCookieDb, findLocalState, isFileLocked, stableSuffix,
+  pickDefaultProfile, resolveChromiumProfile,
 } = require('../src/core/locked-cookie');
+const { localStateHasAppBoundEncryption } = require('../src/core/browser-cookies');
 
 // 8.3 短路径与长路径应映射到同一稳定后缀
 assert.equal(
@@ -43,6 +45,36 @@ try {
 // 未配置支持布局的浏览器时不生成快照
 assert.equal(chromiumUserDataDir('firefox'), null);
 assert.equal(createCookieSnapshot({ cookieBrowser: 'firefox' }), null);
+
+// 配置自动识别：优先 Local State.last_used，其次最新 Cookies 的配置
+const prevLocalAppData = process.env.LOCALAPPDATA;
+const layoutRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'og-layout-test-'));
+try {
+  process.env.LOCALAPPDATA = layoutRoot;
+  const userData = path.join(layoutRoot, 'Microsoft', 'Edge', 'User Data');
+  for (const name of ['Default', 'Profile 1']) {
+    fs.mkdirSync(path.join(userData, name, 'Network'), { recursive: true });
+    fs.writeFileSync(path.join(userData, name, 'Network', 'Cookies'), 'SQLite format 3\0');
+  }
+  fs.writeFileSync(path.join(userData, 'Local State'), JSON.stringify({
+    profile: { last_used: 'Profile 1' }, os_crypt: { app_bound_encrypted_key: '' },
+  }));
+  assert.equal(pickDefaultProfile(userData), 'Profile 1', '应优先使用 last_used 配置');
+  const resolved = resolveChromiumProfile({ cookieBrowser: 'edge', cookieProfile: '' });
+  assert.ok(resolved, '应解析出 Edge 配置目录');
+  assert.equal(resolved.profileDir, path.join(userData, 'Profile 1'));
+  assert.equal(localStateHasAppBoundEncryption(resolved), false, '未设置 app_bound_encrypted_key 时不应判定为应用绑定加密');
+  fs.writeFileSync(path.join(userData, 'Local State'), JSON.stringify({
+    profile: { last_used: 'Profile 1' }, os_crypt: { app_bound_encrypted_key: 'APPBxxxx' },
+  }));
+  assert.equal(localStateHasAppBoundEncryption(resolved), true, '存在 app_bound_encrypted_key 时应判定为应用绑定加密');
+  // 显式配置路径/名称优先
+  const explicit = resolveChromiumProfile({ cookieBrowser: 'edge', cookieProfile: 'Default' });
+  assert.equal(explicit.profileDir, path.join(userData, 'Default'));
+} finally {
+  if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = prevLocalAppData;
+  fs.rmSync(layoutRoot, { recursive: true, force: true });
+}
 
 // koffi 依赖可加载（句柄复制实际执行路径在运行期按需加载）
 assert.doesNotThrow(() => require('koffi'));

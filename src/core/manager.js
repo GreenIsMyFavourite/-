@@ -1,0 +1,667 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { RateLimiter } = require('./rate-limiter');
+const {
+  uid, sleep, detectType, sanitizeFilename, filenameFromUrl, CancelError, PauseError,
+  stripKnownExt,
+} = require('./utils');
+const HttpDownloader = require('./downloaders/http');
+const HlsDownloader = require('./downloaders/hls');
+const DashDownloader = require('./downloaders/dash');
+const YtdlpDownloader = require('./downloaders/ytdlp');
+
+const DOWNLOADERS = {
+  http: HttpDownloader, hls: HlsDownloader, dash: DashDownloader, ytdlp: YtdlpDownloader,
+};
+const AUDIO_FORMATS = new Set(['mp3', 'm4a', 'flac', 'wav', 'aac', 'opus']);
+// 任务列表上限：超出时保留所有进行中/等待中的任务，并按时间从新到旧保留已完成/失败/取消的任务
+const MAX_TASKS = 300;
+const MAX_ERROR_RAW = 4000;
+const ACTIVE_STATUSES = new Set(['downloading', 'pausing', 'queued', 'paused']);
+
+function clampErrorRaw(value) {
+  const text = String(value || '');
+  return text.length > MAX_ERROR_RAW ? `${text.slice(0, MAX_ERROR_RAW)}…` : text;
+}
+
+function cleanHeader(value) {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+// 嗅探到的 Cookie 原样作为请求头使用；去掉换行避免头注入
+function cleanCookie(value) {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+class TaskController {
+  constructor() {
+    this.paused = false;
+    this.canceled = false;
+    this.waiters = [];
+    this._ac = new AbortController();
+    this.signal = this._ac.signal;
+    this._pauseAc = new AbortController();
+    this.pauseSignal = this._pauseAc.signal;
+  }
+
+  check() {
+    if (this.canceled) throw new CancelError();
+    if (this.paused) throw new PauseError();
+  }
+
+  setPaused(value) {
+    const next = Boolean(value);
+    if (next === this.paused) return;
+    this.paused = next;
+    if (next) {
+      try { this._pauseAc.abort(new PauseError()); } catch (_) { /* ignore */ }
+      this._release();
+    } else {
+      this._pauseAc = new AbortController();
+      this.pauseSignal = this._pauseAc.signal;
+      this._release();
+    }
+  }
+
+  cancel() {
+    if (this.canceled) return;
+    this.canceled = true;
+    try { this._ac.abort(new CancelError()); } catch (_) { /* ignore */ }
+    this._release();
+  }
+
+  async waitIfPaused() {
+    while (this.paused && !this.canceled) {
+      await new Promise((resolve) => {
+        let timer = null;
+        const done = () => { if (timer) clearTimeout(timer); resolve(); };
+        this.waiters.push(done);
+        timer = setTimeout(done, 300);
+      });
+    }
+    this.check();
+  }
+
+  _release() {
+    const waiters = this.waiters.splice(0);
+    waiters.forEach((resolve) => resolve());
+  }
+}
+
+class DownloadManager extends EventEmitter {
+  constructor(store, options = {}) {
+    super();
+    this.store = store;
+    this.tools = options.tools || {};
+    this.tasks = store.tasks;
+    this.history = store.history || [];
+    this.limiter = new RateLimiter(this.settings.speedLimitKBps * 1024);
+    this.running = 0;
+    this._batching = 0;
+    this.pruneTasks();
+  }
+
+  // 清理过旧的非活动任务，避免 tasks.json 与界面列表无限增长
+  pruneTasks(protectId = '') {
+    if (this.tasks.length <= MAX_TASKS) return false;
+    const activeCount = this.tasks.filter((task) => ACTIVE_STATUSES.has(task.status) || task.id === protectId).length;
+    const finishedBudget = Math.max(0, MAX_TASKS - activeCount);
+    let finishedKept = 0;
+    const drop = new Set();
+    for (const task of this.tasks) {
+      if (ACTIVE_STATUSES.has(task.status) || task.id === protectId) continue;
+      if (finishedKept < finishedBudget) { finishedKept += 1; continue; }
+      drop.add(task.id);
+    }
+    if (!drop.size) return false;
+    this.tasks = this.tasks.filter((task) => !drop.has(task.id));
+    return true;
+  }
+
+  get settings() {
+    return this.store.settings;
+  }
+
+  setTools(tools) {
+    this.tools = tools || {};
+  }
+
+  getTask(id) {
+    return this.tasks.find((task) => task.id === id);
+  }
+
+  snapshot(task) {
+    const copy = {};
+    for (const [key, value] of Object.entries(task)) {
+      if (!key.startsWith('_')) copy[key] = value;
+    }
+    return copy;
+  }
+
+  list() {
+    return this.tasks.map((task) => this.snapshot(task));
+  }
+
+  listHistory() {
+    return this.history.map((item) => ({ ...item }));
+  }
+
+  persist() {
+    this.store.saveTasks(this.tasks);
+  }
+
+  emitEvent(type, task, extra = {}) {
+    const payload = { ...this.snapshot(task), ...extra };
+    this.emit(type, payload);
+    if (['status', 'completed', 'error'].includes(type)) this.emit('change', this.list());
+  }
+
+  addHistory(task) {
+    const record = { ...this.snapshot(task), historyId: uid(), completedAt: Date.now() };
+    this.history = this.store.addHistory(record);
+    delete record._controller;
+    this.emit('history', this.listHistory());
+    return record;
+  }
+
+  removeHistory(historyId) {
+    this.history = this.store.removeHistory(historyId);
+    this.emit('history', this.listHistory());
+  }
+
+  clearHistory() {
+    this.history = this.store.clearHistory();
+    this.emit('history', this.listHistory());
+  }
+
+  redownloadHistory(historyId) {
+    const record = this.history.find((item) => item.historyId === historyId);
+    if (!record) throw new Error('历史记录不存在');
+    const request = record.request || {
+      url: record.url, urlsFile: record.urlsFile, type: record.type, dir: record.dir,
+      title: record.title, uploader: record.uploader, duration: record.duration,
+      site: record.site, siteLabel: record.siteLabel, cookieMode: record.cookieMode,
+      audioOnly: record.audioOnly, audioFormat: record.audioFormat, container: record.container,
+      heightCap: record.heightCap, formatSelector: record.formatSelector, subtitles: record.subtitles,
+      subLangs: record.subLangs, embedMetadata: record.embedMetadata, embedThumbnail: record.embedThumbnail,
+      referer: record.referer, userAgent: record.userAgent, cookieHeader: record.cookieHeader,
+    };
+    return this.addTask({ ...request });
+  }
+
+  updateSettings(settings) {
+    const saved = this.store.saveSettings(settings);
+    this.limiter.setRate(this.settings.speedLimitKBps * 1024);
+    this.emit('change', this.list());
+    this.schedule();
+    return saved;
+  }
+
+  addTask(input) {
+    const task = this.createTask(input);
+    this.pruneTasks(task.id);
+    if (!this._batching) {
+      this.persist();
+      this.emit('change', this.list());
+      this.schedule();
+    }
+    return this.snapshot(task);
+  }
+
+  createTask(input) {
+    const urlsFile = String(input.urlsFile || '').trim();
+    const url = String(input.url || '').trim();
+    // 批量模式（yt-dlp -a urls.txt）可不填单条 URL
+    if (!urlsFile && !/^https?:\/\//i.test(url)) throw new Error('请输入以 http:// 或 https:// 开头的链接，或指定 URL 列表文件');
+    const type = urlsFile ? 'ytdlp' : (input.type && input.type !== 'auto' ? input.type : detectType(url));
+    if (!DOWNLOADERS[type]) throw new Error('无法识别链接类型，请选择 HTTP / HLS / DASH 或 yt-dlp');
+
+    const dir = String(input.dir || this.settings.downloadDir).trim() || this.settings.downloadDir;
+    const audioFormat = AUDIO_FORMATS.has(input.audioFormat) ? input.audioFormat : (input.audioOnly ? 'mp3' : '');
+    const container = input.container === 'mkv' ? 'mkv' : 'mp4';
+    const title = String(input.title || '').trim();
+
+    let filename;
+    let outputPath;
+    let customFilename = false;
+
+    if (type === 'ytdlp') {
+      const predictedExt = input.audioOnly ? `.${audioFormat || 'mp3'}` : `.${container}`;
+      if (input.filename && String(input.filename).trim()) {
+        const clean = sanitizeFilename(input.filename, 'download');
+        const stem = stripKnownExt(clean) || 'download';
+        filename = `${sanitizeFilename(stem, 'download')}${predictedExt}`;
+        customFilename = true;
+      } else {
+        const fallback = urlsFile ? path.basename(urlsFile, path.extname(urlsFile)) : filenameFromUrl(url, 'video');
+        const stem = stripKnownExt(title || fallback) || 'download';
+        filename = `${sanitizeFilename(stem, 'download')}${predictedExt}`;
+      }
+      outputPath = path.join(dir, filename);
+    } else {
+      let name = sanitizeFilename(input.filename || title || (urlsFile ? path.basename(urlsFile) : filenameFromUrl(url)), 'download');
+      const ext = path.extname(name);
+      if ((type === 'hls' || type === 'dash') && !ext) name += '.mp4';
+      filename = name;
+      outputPath = path.join(dir, filename);
+    }
+
+    const request = {
+      url,
+      urlsFile,
+      type,
+      dir,
+      title,
+      uploader: input.uploader || '',
+      duration: Number(input.duration) || 0,
+      site: input.site || '',
+      siteLabel: input.siteLabel || '',
+      cookieMode: input.cookieMode || 'inherit',
+      audioOnly: Boolean(input.audioOnly),
+      audioFormat,
+      container,
+      heightCap: Number(input.heightCap) || 0,
+      formatSelector: input.formatSelector || '',
+      playlistIndex: Number(input.playlistIndex) || 0,
+      subtitles: Boolean(input.subtitles),
+      subLangs: input.subLangs || '',
+      embedMetadata: input.embedMetadata !== false,
+      embedThumbnail: Boolean(input.embedThumbnail),
+      referer: cleanHeader(input.referer),
+      userAgent: cleanHeader(input.userAgent),
+      // 网页嗅探带入的 Cookie（下载请求头；全局 Cookie 设置仍然独立生效）
+      cookieHeader: cleanCookie(input.cookieHeader),
+      ...(customFilename ? { filename } : {}),
+    };
+
+    const task = {
+      id: uid(),
+      ...request,
+      request: { ...request },
+      filename,
+      customFilename,
+      outputPath,
+      outputs: [],
+      status: 'queued',
+      bytesDone: 0,
+      bytesTotal: 0,
+      percent: 0,
+      pieceDone: 0,
+      pieceTotal: 0,
+      speed: 0,
+      eta: 0,
+      error: '',
+      errorRaw: '',
+      attempt: 0,
+      currentItem: '',
+      formatLabel: String(input.formatLabel || input.qualityLabel || ''),
+      variantIndex: Number.isInteger(input.variantIndex) ? input.variantIndex : -1,
+      createdAt: Date.now(),
+      finishedAt: 0,
+    };
+    this.tasks.unshift(task);
+    return task;
+  }
+
+  addTasks(inputs) {
+    const list = Array.isArray(inputs) ? inputs : [];
+    if (!list.length) return [];
+    const created = [];
+    this._batching += 1;
+    try {
+      // 逆序加入，保证界面上的顺序与用户选择一致
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const task = this.createTask(list[i]);
+        created.push(task);
+        if (created.length % 100 === 0) this.pruneTasks(task.id);
+      }
+      if (created.length) this.pruneTasks(created[created.length - 1].id);
+    } catch (err) {
+      this._batching -= 1;
+      if (created.length) {
+        this.persist();
+        this.emit('change', this.list());
+        this.schedule();
+      }
+      throw err;
+    }
+    this._batching -= 1;
+    if (created.length) {
+      this.persist();
+      this.emit('change', this.list());
+      this.schedule();
+    }
+    return created.map((task) => this.snapshot(task));
+  }
+
+  pause(id) {
+    const task = this.getTask(id);
+    if (!task) return;
+    if (task.status === 'queued') {
+      task.status = 'paused';
+      task.speed = 0;
+      this.persist();
+      this.emitEvent('status', task);
+      return;
+    }
+    if (task.status !== 'downloading') return;
+    if (task.type === 'ytdlp') {
+      // yt-dlp 不支持真正的暂停：结束进程并保留 .part 分片，继续时由 yt-dlp --continue 续传
+      if (task._controller) {
+        task._controller.setPaused(true);
+        task.status = 'pausing';
+        task.speed = 0;
+        task.eta = 0;
+        this.emitEvent('status', task);
+      }
+      return;
+    }
+    if (task._controller) task._controller.setPaused(true);
+    task.status = 'paused';
+    task.speed = 0;
+    task.eta = 0;
+    this.emitEvent('status', task);
+  }
+
+  resume(id) {
+    const task = this.getTask(id);
+    if (!task) return;
+    if (task.status === 'pausing') {
+      task._resumeAfterPause = true;
+      return;
+    }
+    if (task.status !== 'paused') return;
+    if (task._controller) {
+      task._controller.setPaused(false);
+      task.status = 'downloading';
+      task.error = '';
+      this.emitEvent('status', task);
+    } else {
+      task.status = 'queued';
+      task.error = '';
+      task.errorRaw = '';
+      this.persist();
+      this.emitEvent('status', task);
+      this.schedule();
+    }
+  }
+
+  cancel(id) {
+    const task = this.getTask(id);
+    if (!task) return;
+    if (task._controller) {
+      task._resumeAfterPause = false;
+      task._controller.cancel();
+    } else if (['queued', 'paused', 'error', 'pausing'].includes(task.status)) {
+      task.status = 'canceled';
+      task.finishedAt = Date.now();
+      task.speed = 0;
+      this.persist();
+      this.emitEvent('status', task);
+    }
+  }
+
+  retry(id) {
+    const task = this.getTask(id);
+    if (!task) return;
+    // 正在下载/暂停中的任务不能直接重试，避免旧任务尚未退出时重复启动同一任务
+    if (task._controller || ['downloading', 'pausing', 'queued', 'paused'].includes(task.status)) return;
+    task.status = 'queued';
+    task.bytesDone = 0;
+    task.bytesTotal = 0;
+    task.percent = 0;
+    task.pieceDone = 0;
+    task.pieceTotal = 0;
+    task.speed = 0;
+    task.eta = 0;
+    task.error = '';
+    task.errorRaw = '';
+    task.attempt = 0;
+    task.finishedAt = 0;
+    task.currentItem = '';
+    task.outputs = [];
+    this.persist();
+    this.emitEvent('status', task);
+    this.schedule();
+  }
+
+  remove(id) {
+    const task = this.getTask(id);
+    if (!task) return;
+    if (task._controller) {
+      task._resumeAfterPause = false;
+      task._controller.cancel();
+    }
+    this.tasks = this.tasks.filter((item) => item.id !== id);
+    this.persist();
+    this.emit('change', this.list());
+  }
+
+  clearCompleted() {
+    this.tasks = this.tasks.filter((task) => !['completed', 'canceled'].includes(task.status));
+    this.persist();
+    this.emit('change', this.list());
+  }
+
+  schedule() {
+    const max = Math.max(1, Number(this.settings.maxConcurrentTasks) || 1);
+    while (this.running < max) {
+      const next = this.tasks.find((task) => task.status === 'queued');
+      if (!next) break;
+      this.running += 1;
+      this.run(next).catch((err) => {
+        this.running -= 1;
+        this.emit('log', `调度异常：${err.message}`);
+      });
+    }
+  }
+
+  makeContext(task, controller) {
+    const taskSettings = this.settings;
+    let lastProgressEmit = 0;
+    // 单条任务可覆盖全局 Referer / User-Agent；内置下载器与 yt-dlp 共用
+    const referer = cleanHeader(task.referer) || cleanHeader(taskSettings.referer);
+    const userAgent = cleanHeader(task.userAgent) || cleanHeader(taskSettings.userAgent);
+    const cookieHeader = cleanCookie(task.cookieHeader);
+    const requestHeaders = {
+      ...(userAgent ? { 'User-Agent': userAgent } : {}),
+      ...(referer ? { Referer: referer } : {}),
+      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    };
+    return {
+      task,
+      settings: taskSettings,
+      tools: this.tools,
+      requestHeaders,
+      limiter: this.limiter,
+      signal: controller.signal,
+      pauseSignal: controller.pauseSignal,
+      waitFn: () => controller.waitIfPaused(),
+      check: () => controller.check(),
+      ffmpegPath: (this.tools.ffmpeg && this.tools.ffmpeg.ok && this.tools.ffmpeg.runPath)
+        || taskSettings.ffmpegPath || 'ffmpeg',
+      timeoutMs: Math.max(5, Number(taskSettings.timeoutSec) || 45) * 1000,
+      onOutputPath: (paths, meta = {}) => {
+        const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
+        if (list.length) {
+          task.outputs = Array.from(new Set([...(task.outputs || []), ...list]));
+          task.outputPath = task.outputs[0];
+          task.filename = task.outputs.length === 1
+            ? path.basename(task.outputs[0])
+            : `批量任务（${task.outputs.length} 个文件）`;
+        } else if (meta && meta.directoryOnly) {
+          task.outputPath = task.dir;
+        }
+        this.emitEvent('status', task);
+      },
+      onPiece(done, total) {
+        task.pieceDone = Math.max(0, Number(done) || 0);
+        task.pieceTotal = Math.max(0, Number(total) || 0);
+        task._emitProgress && task._emitProgress();
+      },
+      onVariant: (variant) => {
+        task.variant = variant;
+        this.emitEvent('status', task);
+      },
+      onProgress(done, total, meta) {
+        task.bytesDone = Math.max(0, Number(done) || 0);
+        if (Number(total) > 0) task.bytesTotal = Number(total);
+        const now = Date.now();
+        if (meta && typeof meta === 'object') {
+          if (Number.isFinite(meta.percent)) task.percent = Math.max(0, Math.min(100, meta.percent));
+          if (Number.isFinite(meta.speed) && meta.speed > 0) task.speed = meta.speed;
+          else if (task.percent >= 100) task.speed = 0;
+          if (Number.isFinite(meta.eta)) task.eta = Math.max(0, meta.eta);
+          if (meta.itemTitle) task.currentItem = meta.itemTitle;
+        } else {
+          const samples = task._samples || (task._samples = []);
+          samples.push({ t: now, done: task.bytesDone });
+          while (samples.length > 2 && now - samples[0].t > 2000) samples.shift();
+          if (samples.length >= 2) {
+            const first = samples[0];
+            const last = samples[samples.length - 1];
+            const dt = (last.t - first.t) / 1000;
+            task.speed = dt > 0 ? Math.max(0, (last.done - first.done) / dt) : 0;
+          }
+          if (task.bytesTotal > 0 && task.speed > 0) {
+            task.eta = Math.max(0, (task.bytesTotal - task.bytesDone) / task.speed);
+          }
+        }
+        if (now - lastProgressEmit > 180) {
+          lastProgressEmit = now;
+          task._emitProgress && task._emitProgress();
+        }
+      },
+    };
+  }
+
+  finalizeCompleted(task) {
+    task.status = 'completed';
+    task.percent = 100;
+    task.speed = 0;
+    task.eta = 0;
+    task.currentItem = '';
+    if (Array.isArray(task.outputs) && task.outputs.length) {
+      const sizes = task.outputs.map((file) => {
+        try { return fs.statSync(file).size; } catch (_) { return 0; }
+      });
+      const total = sizes.reduce((sum, size) => sum + size, 0);
+      if (total > 0) {
+        task.bytesDone = total;
+        task.bytesTotal = total;
+      }
+      if (task.outputs.length === 1) {
+        task.outputPath = task.outputs[0];
+        task.filename = path.basename(task.outputs[0]);
+      } else {
+        task.filename = `批量任务（${task.outputs.length} 个文件）`;
+      }
+    } else if (task.outputPath && fs.existsSync(task.outputPath)) {
+      const size = fs.statSync(task.outputPath).size;
+      if (size > 0) {
+        task.bytesDone = size;
+        task.bytesTotal = size;
+      }
+    }
+    task.finishedAt = Date.now();
+  }
+
+  async run(task) {
+    const controller = new TaskController();
+    task._controller = controller;
+    task._samples = [];
+    task._emitProgress = () => this.emitEvent('progress', task);
+    task.status = 'downloading';
+    task.startedAt = Date.now();
+    task.error = '';
+    task.errorRaw = '';
+    task.speed = 0;
+    task.eta = 0;
+    task.percent = 0;
+    task.currentItem = '';
+    task.outputs = [];
+    this.emitEvent('status', task);
+
+    const ctx = this.makeContext(task, controller);
+    const Downloader = DOWNLOADERS[task.type];
+    const maxAttempts = Math.max(1, Number(this.settings.retryCount) + 1);
+    let lastError = null;
+
+    try {
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        task.attempt = attempt;
+        try {
+          await Downloader.download(ctx);
+          controller.check();
+          this.finalizeCompleted(task);
+          this.addHistory(task);
+          this.emitEvent('completed', task);
+          lastError = null;
+          break;
+        } catch (err) {
+          if (controller.canceled || err instanceof CancelError) throw err;
+          if (err instanceof PauseError || controller.paused) throw new PauseError();
+          lastError = err;
+          task.error = clampErrorRaw(`第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
+          task.errorRaw = clampErrorRaw(err.raw || '');
+          task.bytesDone = 0;
+          task.bytesTotal = 0;
+          task.percent = 0;
+          task.speed = 0;
+          task.eta = 0;
+          this.emitEvent('status', task);
+          if (err.retryable === false) break;
+          if (attempt < maxAttempts) await sleep(700 * attempt);
+        }
+      }
+      if (lastError) {
+        task.status = 'error';
+        task.error = clampErrorRaw(lastError.message);
+        task.errorRaw = clampErrorRaw(lastError.raw || '');
+        task.speed = 0;
+        task.eta = 0;
+        task.finishedAt = Date.now();
+        this.emitEvent('error', task);
+      }
+    } catch (err) {
+      if (controller.canceled || err instanceof CancelError) {
+        task.status = 'canceled';
+        task.error = '';
+        task.errorRaw = '';
+      } else if (err instanceof PauseError || controller.paused) {
+        task.status = 'paused';
+        task.error = '';
+        task.errorRaw = '';
+      } else {
+        task.status = 'error';
+        task.error = clampErrorRaw(err.message);
+        task.errorRaw = clampErrorRaw(err.raw || '');
+      }
+      task.speed = 0;
+      task.eta = 0;
+      if (task.status !== 'paused') task.finishedAt = Date.now();
+      this.emitEvent('status', task);
+    } finally {
+      if (task._resumeAfterPause && task.status === 'paused') {
+        task._resumeAfterPause = false;
+        task.status = 'queued';
+        task.error = '';
+      }
+      delete task._resumeAfterPause;
+      delete task._controller;
+      delete task._emitProgress;
+      delete task._samples;
+      this.running -= 1;
+      this.pruneTasks(task.id);
+      this.persist();
+      // 任务可能在下载过程中被移除，此时不再广播状态，避免渲染进程把已移除的任务重新加回列表
+      if (this.tasks.includes(task)) this.emitEvent('status', task);
+      this.schedule();
+    }
+  }
+}
+
+module.exports = { DownloadManager, TaskController };

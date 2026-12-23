@@ -1,0 +1,66 @@
+{
+  "name": "omnigrab",
+  "version": "2.5.0",
+  "description": "万能抓取（OmniGrab）· 通用视频下载器：集成 yt-dlp / FFmpeg / Deno，支持 1800+ 站点解析、内置网页嗅探浏览器、清晰度与体积预览、暂停续传、历史记录（仅限自有或授权内容）",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "test": "node test/smoke-test.js",
+    "make:icon": "node scripts/make-icon.js",
+    "prepare:tools": "node scripts/prepare-tools.js",
+    "update:tools": "node scripts/update-tools.js",
+    "build:portable": "node scripts/build-portable.js",
+    "release": "node scripts/release.js",
+    "build:nsis": "electron-builder --win nsis --x64"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.12.1",
+    "undici": "^7.30.5"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.omnigrab.app",
+    "productName": "OmniGrab",
+    "asar": true,
+    "compression": "maximum",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "yt-dlp.exe",
+          "ffmpeg.exe",
+          "ffprobe.exe",
+          "deno.exe",
+          "*.dll"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+bin/
+.workbuddy/
+*.log
+*.download
+*.new
+.DS_Store
+Thumbs.db

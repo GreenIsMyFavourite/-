@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>万能抓取 · 通用视频下载器</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7.5 10 4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/></svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">万能抓取</div>
+          <div class="brand-sub">OmniGrab · 通用视频下载器</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-page="home">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="m10 9 5 3-5 3z"/></svg>
+          <span>解析下载</span>
+        </button>
+        <button class="nav-item" data-page="downloads">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19h14"/></svg>
+          <span>下载管理</span>
+          <span class="nav-badge zero" id="navActiveCount">0</span>
+        </button>
+        <button class="nav-item" data-page="sniff">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.4"/><path d="M12 12 18.2 5.8"/><path d="M12 3v2"/><path d="M21 12h-2"/></svg>
+          <span>网页嗅探</span>
+          <span class="nav-badge zero" id="navSniffCount">0</span>
+        </button>
+        <button class="nav-item" data-page="history">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 5v4h4"/><path d="M12 7.5V12l3 1.8"/></svg>
+          <span>下载历史</span>
+        </button>
+        <button class="nav-item" data-page="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06A2 2 0 1 1 7.08 4.14l.06.06a1.7 1.7 0 0 0 1.87.34h.08A1.7 1.7 0 0 0 10.12 3V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08c.14.6.66 1.02 1.28 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>
+          <span>设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="engine-card">
+        <div class="engine-title"><span class="engine-pulse"></span> 下载引擎</div>
+        <div class="engine-row" id="engineYtdlp"><span class="dot"></span><span class="txt">yt-dlp 检测中…</span></div>
+        <div class="engine-row" id="engineFfmpeg"><span class="dot"></span><span class="txt">FFmpeg 检测中…</span></div>
+      </div>
+      <div class="sidebar-foot">
+        <span>本地运行 · 数据不上传</span>
+        <span id="versionTag">v2.5.0</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- ===================== 首页 ===================== -->
+      <section class="page active" id="page-home">
+        <div class="home-scroll">
+          <div class="home-inner">
+            <header class="home-hero">
+              <div class="hero-kicker"><span class="pill">yt-dlp + FFmpeg</span><span>支持 1800+ 常见站点</span></div>
+              <h1>粘贴链接，<span class="grad-text">一键保存视频</span></h1>
+              <p>自动解析标题、封面、清晰度与体积，选好画质即可加入下载队列。</p>
+            </header>
+
+            <div class="tool-banner hidden" id="toolBanner">
+              <div class="tb-icon">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+              </div>
+              <div class="tb-main">
+                <div class="tb-title" id="toolBannerTitle">未检测到 yt-dlp</div>
+                <div class="tb-desc" id="toolBannerDesc">解析和下载站点视频需要 yt-dlp，点击右侧按钮即可自动下载官方版本。</div>
+              </div>
+              <button class="btn primary sm" id="toolBannerInstall">一键安装 yt-dlp</button>
+              <button class="btn ghost sm" id="toolBannerSettings">前往设置</button>
+              <div class="tb-progress hidden" id="toolBannerProgress"><div class="fill" id="toolBannerProgressFill"></div></div>
+              <div class="tb-progress-text hidden" id="toolBannerProgressText"></div>
+            </div>
+
+            <div class="url-card" id="urlCard">
+              <div class="url-input-row">
+                <span class="url-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.88 5"/><path d="M14 11a5 5 0 0 0-7.07 0L4.81 13.12a5 5 0 0 0 7.07 7.07L13.12 19"/></svg>
+                </span>
+                <input type="text" id="urlInput" placeholder="粘贴视频页面链接，例如 https://www.bilibili.com/video/BV… 或 YouTube 链接" spellcheck="false" autocomplete="off" />
+                <button class="btn ghost sm" id="pasteBtn" title="从剪贴板粘贴">粘贴</button>
+              </div>
+              <div class="url-actions-row">
+                <div class="site-chips" aria-label="支持的站点">
+                  <span class="site-chip">YouTube</span>
+                  <span class="site-chip">哔哩哔哩</span>
+                  <span class="site-chip">抖音</span>
+                  <span class="site-chip">TikTok</span>
+                  <span class="site-chip">X</span>
+                  <span class="site-chip">Instagram</span>
+                  <span class="site-chip">Vimeo</span>
+                  <span class="more">等 1800+ 站点</span>
+                </div>
+                <div class="url-buttons">
+                  <select id="cookieModeSelect" class="mini-select" title="本次解析使用的 Cookie 方式">
+                    <option value="inherit">Cookie：跟随设置</option>
+                    <option value="none">不使用 Cookie</option>
+                    <option value="file">Cookie 文件</option>
+                    <option value="browser">读取浏览器 Cookie</option>
+                  </select>
+                  <button class="btn primary lg" id="analyzeBtn"><span class="btn-label">解析视频</span></button>
+                </div>
+              </div>
+            </div>
+
+            <div id="analyzeError"></div>
+            <div id="homeResult"></div>
+
+            <div class="home-features" id="homeFeatures">
+              <div class="feature-tile">
+                <div class="feature-icon blue">
+                  <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+                </div>
+                <div class="feature-title">1800+ 常见站点</div>
+                <div class="feature-desc">YouTube、B站、抖音、TikTok、X、Instagram、Vimeo 等，由 yt-dlp 持续适配，不重复造轮子。</div>
+              </div>
+              <div class="feature-tile">
+                <div class="feature-icon purple">
+                  <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="M9 10v4l4-2z"/><path d="M4 18 20 6"/></svg>
+                </div>
+                <div class="feature-title">画质与体积一目了然</div>
+                <div class="feature-desc">解析后按分辨率列出预估大小，支持仅音频 MP3 / M4A / FLAC / WAV，MP4 与 MKV 任选。</div>
+              </div>
+              <div class="feature-tile">
+                <div class="feature-icon green">
+                  <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/><path d="m16 15 3 2-3 2"/></svg>
+                </div>
+                <div class="feature-title">稳定队列</div>
+                <div class="feature-desc">并发、限速、自动重试、暂停继续与断点续传，任务状态本地保存，关掉再开也能接着下。</div>
+              </div>
+              <div class="feature-tile">
+                <div class="feature-icon amber">
+                  <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 2.9 8.2 7 10 4.1-1.8 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>
+                </div>
+                <div class="feature-title">本地与隐私</div>
+                <div class="feature-desc">解析和下载全部在本机完成，不上传链接与文件；仅用于保存你有权下载的内容。</div>
+              </div>
+            </div>
+
+            <div class="home-bottom-links">
+              <span>需要直链 / m3u8 / mpd 或批量粘贴？</span>
+              <button class="link-btn" id="openDirectBtn">打开直链与批量添加</button>
+              <span class="sep">·</span>
+              <button class="link-btn" id="openSniffBtn">yt-dlp 不支持的站点？试试网页嗅探</button>
+              <span class="sep">·</span>
+              <button class="link-btn" id="openLogsBtn">查看运行日志</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== 下载管理 ===================== -->
+      <section class="page" id="page-downloads">
+        <header class="page-header">
+          <div>
+            <h1>下载管理</h1>
+            <p class="subtitle">多任务并行 · 失败自动重试 · 暂停后可从断点继续</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn ghost" id="pauseAllBtn">暂停全部</button>
+            <button class="btn ghost" id="resumeAllBtn">继续全部</button>
+            <button class="btn ghost" id="clearDoneBtn">清除已完成</button>
+            <button class="btn primary" id="toHomeBtn">＋ 新建下载</button>
+          </div>
+        </header>
+        <div class="stat-row">
+          <div class="stat-tile">
+            <div class="stat-icon blue"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19h14"/></svg></div>
+            <div><div class="stat-label">正在下载</div><div class="stat-value"><span id="statDownloading">0</span> <small>个</small></div></div>
+            <div class="stat-side" id="statSpeed">0 B/s</div>
+          </div>
+          <div class="stat-tile">
+            <div class="stat-icon amber"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg></div>
+            <div><div class="stat-label">等待 / 已暂停</div><div class="stat-value"><span id="statWaiting">0</span> <small>个</small></div></div>
+          </div>
+          <div class="stat-tile">
+            <div class="stat-icon green"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></div>
+            <div><div class="stat-label">已完成</div><div class="stat-value"><span id="statCompleted">0</span> <small>个</small></div></div>
+          </div>
+          <div class="stat-tile">
+            <div class="stat-icon red"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6"/><path d="m15 9-6 6"/></svg></div>
+            <div><div class="stat-label">失败 / 已取消</div><div class="stat-value"><span id="statFailed">0</span> <small>个</small></div></div>
+          </div>
+        </div>
+        <div class="list-toolbar">
+          <div class="tabs" id="taskTabs">
+            <button class="tab active" data-filter="all">全部 <span class="count" id="tabCountAll">0</span></button>
+            <button class="tab" data-filter="active">下载中 <span class="count" id="tabCountActive">0</span></button>
+            <button class="tab" data-filter="queued">等待中 <span class="count" id="tabCountQueued">0</span></button>
+            <button class="tab" data-filter="completed">已完成 <span class="count" id="tabCountCompleted">0</span></button>
+            <button class="tab" data-filter="failed">失败 <span class="count" id="tabCountFailed">0</span></button>
+          </div>
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+            <input type="text" id="taskSearch" placeholder="搜索任务名称或链接" autocomplete="off" />
+          </div>
+        </div>
+        <div class="page-scroll">
+          <div class="task-list" id="taskList"></div>
+          <div class="empty hidden" id="tasksEmpty">
+            <div class="empty-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19h14"/></svg></div>
+            <div class="empty-title" id="tasksEmptyTitle">还没有下载任务</div>
+            <div class="empty-desc" id="tasksEmptyDesc">去首页粘贴一个视频链接，解析后即可开始下载。</div>
+            <button class="btn primary" id="tasksEmptyAdd">去解析视频</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== 网页嗅探 ===================== -->
+      <section class="page" id="page-sniff">
+        <header class="page-header">
+          <div>
+            <h1>网页嗅探</h1>
+            <p class="subtitle">内置浏览器打开任意网页，自动捕获页面实际加载的媒体地址，无需站点适配</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn ghost" id="sniffCloseBtn">关闭嗅探窗口</button>
+            <button class="btn danger-ghost" id="sniffClearBtn">清空列表</button>
+          </div>
+        </header>
+
+        <div class="sniff-open-row">
+          <div class="sniff-url-card">
+            <div class="sniff-url-head">
+              <div class="sniff-url-title">嗅探地址</div>
+              <div class="sniff-window-state" id="sniffWindowState">嗅探窗口未打开</div>
+            </div>
+            <div class="sniff-url-input-row">
+              <input type="text" id="sniffUrlInput" placeholder="输入网页地址，例如 https://example.com/watch/123（可直接在嗅探窗口的地址栏继续浏览）" spellcheck="false" autocomplete="off" />
+              <button class="btn primary" id="sniffOpenBtn">打开嗅探浏览器</button>
+            </div>
+            <div class="sniff-steps">
+              <span><b>1</b> 打开嗅探窗口</span>
+              <span><b>2</b> 在窗口里照常点击播放</span>
+              <span><b>3</b> 下方实时列出媒体，点击下载</span>
+            </div>
+          </div>
+          <div class="sniff-guide">
+            <div class="sniff-guide-title">适用场景</div>
+            <div class="sniff-guide-desc">yt-dlp 未覆盖的站点、JS 渲染页面或自定义播放器：只要浏览器能正常播放且媒体流未加密，就能抓到真实的 m3u8 / mpd / 视频直链，并自动带上当前页面的 Referer、User-Agent 与 Cookie 交给内置下载器。DRM 加密流（Widevine 等）不在支持范围内。</div>
+          </div>
+        </div>
+
+        <div class="list-toolbar sniff-toolbar">
+          <div class="tabs" id="sniffTabs">
+            <button class="tab active" data-sniff-filter="all">全部 <span class="count" id="sniffCountAll">0</span></button>
+            <button class="tab" data-sniff-filter="hls">HLS <span class="count" id="sniffCountHls">0</span></button>
+            <button class="tab" data-sniff-filter="dash">DASH <span class="count" id="sniffCountDash">0</span></button>
+            <button class="tab" data-sniff-filter="http">直链 <span class="count" id="sniffCountHttp">0</span></button>
+          </div>
+          <div class="sniff-actions">
+            <label class="check-chip plain sniff-selectall"><input type="checkbox" id="sniffSelectAll" /> 全选</label>
+            <button class="btn primary sm" id="sniffDownloadSelected" disabled>下载所选 (0)</button>
+          </div>
+        </div>
+
+        <div class="page-scroll">
+          <div class="sniff-list" id="sniffList"></div>
+          <div class="empty hidden" id="sniffEmpty">
+            <div class="empty-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.4"/><path d="M12 12 18.2 5.8"/><path d="M12 3v2"/><path d="M21 12h-2"/></svg></div>
+            <div class="empty-title" id="sniffEmptyTitle">还没有捕获到媒体地址</div>
+            <div class="empty-desc" id="sniffEmptyDesc">在上方输入网页地址并打开嗅探浏览器，在页面里开始播放视频后，媒体地址会实时出现在这里。DRM 加密内容无法通过此方式下载。</div>
+            <button class="btn primary" id="sniffEmptyOpen">打开嗅探浏览器</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== 下载历史 ===================== -->
+      <section class="page" id="page-history">
+        <header class="page-header">
+          <div>
+            <h1>下载历史</h1>
+            <p class="subtitle">已完成的下载会保存在这里，可随时重新下载、打开文件或导出记录</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn ghost" id="exportJsonBtn">导出 JSON</button>
+            <button class="btn ghost" id="exportCsvBtn">导出 CSV</button>
+            <button class="btn danger-ghost" id="clearHistoryBtn">清空历史</button>
+          </div>
+        </header>
+        <div class="stat-row three" id="historyStats"></div>
+        <div class="list-toolbar">
+          <div class="search-box wide">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+            <input type="text" id="historySearch" placeholder="搜索标题、站点、上传者或保存路径" autocomplete="off" />
+          </div>
+          <select id="historySiteFilter" class="mini-select"><option value="all">全部站点</option></select>
+        </div>
+        <div class="page-scroll">
+          <div class="history-list" id="historyList"></div>
+          <div class="empty hidden" id="historyEmpty">
+            <div class="empty-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 5v4h4"/><path d="M12 7.5V12l3 1.8"/></svg></div>
+            <div class="empty-title" id="historyEmptyTitle">暂无下载历史</div>
+            <div class="empty-desc" id="historyEmptyDesc">完成一次视频下载后，记录会自动出现在这里。</div>
+            <button class="btn primary" id="historyEmptyAdd">去解析视频</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== 设置 ===================== -->
+      <section class="page" id="page-settings">
+        <header class="page-header">
+          <div>
+            <h1>设置</h1>
+            <p class="subtitle">下载目录、画质偏好、网络与工具路径，修改后点击右侧保存</p>
+          </div>
+          <div class="header-actions">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+              <input type="text" id="settingsSearch" placeholder="搜索设置项" autocomplete="off" />
+            </div>
+            <button class="btn primary" id="saveSettingsBtn">保存设置</button>
+          </div>
+        </header>
+        <div class="page-scroll settings-scroll" id="settingsScroll">
+          <div class="settings-inner" id="settingsInner">
+
+            <div class="setting-card">
+              <div class="setting-card-head">
+                <div class="setting-card-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M4 9h16"/></svg></div>
+                <div><h3>常规与外观</h3><p>下载目录、主题与桌面提醒</p></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">默认下载目录</div><div class="setting-desc">新任务默认保存到这里，可在首页解析结果中临时更改</div></div>
+                <div class="setting-control wide">
+                  <div class="input-with-btn"><input type="text" id="settingDir" autocomplete="off" /><button class="btn ghost sm" id="browseSettingDir">浏览…</button></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">界面主题</div><div class="setting-desc">深色、浅色，或跟随 Windows 系统外观</div></div>
+                <div class="setting-control">
+                  <div class="segmented" id="themeSeg">
+                    <button data-theme-value="dark">深色</button>
+                    <button data-theme-value="light">浅色</button>
+                    <button data-theme-value="system">跟随系统</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">剪贴板链接监控</div><div class="setting-desc">复制视频链接后自动在窗口底部提示，点击即可解析</div></div>
+                <div class="setting-control"><label class="switch"><input type="checkbox" id="settingClipboard" /><span class="slider"></span></label></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">完成 / 失败系统通知</div><div class="setting-desc">下载完成或失败时在桌面右下角弹出提醒</div></div>
+                <div class="setting-control"><label class="switch"><input type="checkbox" id="settingNotify" /><span class="slider"></span></label></div>
+              </div>
+            </div>
+
+            <div class="setting-card">
+              <div class="setting-card-head">
+                <div class="setting-card-icon purple"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="M9 10v4l4-2z"/></svg></div>
+                <div><h3>下载偏好</h3><p>新任务的默认画质、格式、字幕与重试策略</p></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">默认画质（播放列表 / 批量）</div><div class="setting-desc">列表类任务无法逐个展示体积，按这里的上限选择清晰度；单个视频仍可在首页单独选择</div></div>
+                <div class="setting-control">
+                  <select id="settingDefaultQuality">
+                    <option value="best">最佳画质</option>
+                    <option value="2160">最高 4K (2160P)</option>
+                    <option value="1440">最高 2K (1440P)</option>
+                    <option value="1080">最高 1080P</option>
+                    <option value="720">最高 720P</option>
+                    <option value="480">最高 480P</option>
+                    <option value="360">最高 360P</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">视频保存格式</div><div class="setting-desc">MP4 播放兼容性最好；MKV 可容纳更多编码组合</div></div>
+                <div class="setting-control">
+                  <select id="settingContainer"><option value="mp4">MP4（推荐）</option><option value="mkv">MKV（兼容更多编码）</option></select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">默认下载字幕</div><div class="setting-desc">优先下载人工字幕与自动字幕，并嵌入视频（需要 ffmpeg）</div></div>
+                <div class="setting-control"><label class="switch"><input type="checkbox" id="settingSubtitles" /><span class="slider"></span></label></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">字幕语言</div><div class="setting-desc">使用 yt-dlp 语言代码，用逗号分隔，例如 zh-Hans,zh,en 或 all</div></div>
+                <div class="setting-control"><input type="text" id="settingSubLangs" placeholder="zh-Hans,zh,en" autocomplete="off" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">嵌入标题 / 作者等元数据</div><div class="setting-desc">把视频标题、作者写入文件属性，便于媒体库识别</div></div>
+                <div class="setting-control"><label class="switch"><input type="checkbox" id="settingEmbedMetadata" /><span class="slider"></span></label></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">嵌入视频封面</div><div class="setting-desc">将封面作为缩略图写入文件，部分格式转换会稍慢</div></div>
+                <div class="setting-control"><label class="switch"><input type="checkbox" id="settingEmbedThumbnail" /><span class="slider"></span></label></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">同时下载任务数</div><div class="setting-desc">建议 2–3 个；过多可能触发站点的访问频率限制</div></div>
+                <div class="setting-control"><input type="number" class="num-input" id="settingConcurrent" min="1" max="8" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">总限速（KB/s）</div><div class="setting-desc">0 表示不限速；yt-dlp 任务会按并发数均分该上限</div></div>
+                <div class="setting-control"><input type="number" class="num-input" id="settingSpeed" min="0" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">失败自动重试次数</div><div class="setting-desc">仅对网络超时、403、429 等临时性错误重试；配置错误会直接提示</div></div>
+                <div class="setting-control"><input type="number" class="num-input" id="settingRetry" min="0" max="10" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">网络超时（秒）</div><div class="setting-desc">连接站点与读取数据的空闲超时时间</div></div>
+                <div class="setting-control"><input type="number" class="num-input" id="settingTimeout" min="5" max="600" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">原生下载分片线程数</div><div class="setting-desc">仅用于直链 HTTP 与 HLS / DASH 内置下载器</div></div>
+                <div class="setting-control"><input type="number" class="num-input" id="settingThreads" min="1" max="16" /></div>
+              </div>
+            </div>
+
+            <div class="setting-card">
+              <div class="setting-card-head">
+                <div class="setting-card-icon green"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg></div>
+                <div><h3>网络与 Cookie</h3><p>代理、登录态；仅用于你自己的合法会话</p></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">代理地址</div><div class="setting-desc">支持 http:// 与 socks5://，留空表示直连；保存后对新任务生效</div></div>
+                <div class="setting-control"><input type="text" id="settingProxy" placeholder="http://127.0.0.1:7890" autocomplete="off" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">默认 Referer（可选）</div><div class="setting-desc">站点校验防盗链时使用：下载任务（yt-dlp 与内置下载器）会携带此请求头；留空则不发送。页面解析不受影响，单条任务可在解析结果或直链弹窗中覆盖</div></div>
+                <div class="setting-control"><input type="text" id="settingReferer" placeholder="例如 https://example.com/" autocomplete="off" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">默认 User-Agent（可选）</div><div class="setting-desc">站点校验浏览器标识时使用；留空使用内置 / yt-dlp 默认 UA，单条任务可单独覆盖</div></div>
+                <div class="setting-control"><input type="text" id="settingUserAgent" placeholder="留空使用默认 UA" autocomplete="off" /></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">Cookie 方式</div><div class="setting-desc">访问需要登录、年龄验证或会员画质的内容时使用；不用于绕过付费墙、DRM 或他人账号</div></div>
+                <div class="setting-control">
+                  <select id="settingCookieMode">
+                    <option value="none">不使用</option>
+                    <option value="file">Cookie 文件（Netscape 格式）</option>
+                    <option value="browser">从浏览器自动读取</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row hidden" id="cookieFileRow">
+                <div class="setting-info"><div class="setting-name">Cookie 文件路径</div><div class="setting-desc">可选择浏览器插件导出的 cookies.txt</div></div>
+                <div class="setting-control">
+                  <div class="input-with-btn"><input type="text" id="settingCookieFile" placeholder="C:\path\cookies.txt" autocomplete="off" /><button class="btn ghost sm" id="browseCookieFile">浏览…</button></div>
+                </div>
+              </div>
+              <div class="setting-row hidden" id="cookieBrowserRow">
+                <div class="setting-info"><div class="setting-name">浏览器与配置名称</div><div class="setting-desc">Chrome / Edge 需要先完全退出浏览器，否则 Cookie 数据库可能被占用；配置名称可留空</div></div>
+                <div class="setting-control two">
+                  <select id="settingCookieBrowser">
+                    <option value="edge">Microsoft Edge</option>
+                    <option value="chrome">Google Chrome</option>
+                    <option value="firefox">Firefox</option>
+                    <option value="brave">Brave</option>
+                    <option value="chromium">Chromium</option>
+                    <option value="opera">Opera</option>
+                    <option value="vivaldi">Vivaldi</option>
+                  </select>
+                  <input type="text" id="settingCookieProfile" placeholder="配置名称（可选，如 Default）" autocomplete="off" />
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-card">
+              <div class="setting-card-head">
+                <div class="setting-card-icon amber"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.7-.7-2.5z"/></svg></div>
+                <div><h3>下载工具</h3><p>解析与下载由 yt-dlp 提供，合并与转码由 FFmpeg 提供</p></div>
+              </div>
+              <div class="setting-row stack">
+                <div class="setting-info">
+                  <div class="setting-name">yt-dlp 下载引擎</div>
+                  <div class="setting-desc">支持 1800+ 站点的解析与下载。建议保持较新版本；未安装时可一键下载官方二进制到应用数据目录</div>
+                </div>
+                <div class="setting-control stack-control">
+                  <div class="tool-status-box" id="ytdlpStatusBox"></div>
+                  <div class="input-with-btn">
+                    <input type="text" id="settingYtdlp" placeholder="yt-dlp（已加入 PATH 或留空使用自动检测）" autocomplete="off" />
+                    <button class="btn ghost sm" id="browseYtdlpBinary">浏览…</button>
+                    <button class="btn ghost sm" id="checkYtdlpBtn">检测</button>
+                    <button class="btn primary sm" id="installYtdlpBtn">一键安装 / 更新</button>
+                  </div>
+                  <div class="check-line" id="ytdlpCheckResult"></div>
+                  <div class="tb-progress hidden" id="toolInstallProgress"><div class="fill" id="toolInstallProgressFill"></div></div>
+                  <div class="tb-progress-text hidden" id="toolInstallProgressText"></div>
+                </div>
+              </div>
+              <div class="setting-row stack">
+                <div class="setting-info">
+                  <div class="setting-name">yt-dlp 插件目录</div>
+                  <div class="setting-desc">放置第三方提取器插件，扩展 yt-dlp 尚未直接支持的站点：在目录下新建插件文件夹，结构为 <code>&lt;插件名&gt;/yt_dlp_plugins/extractor/xxx.py</code>，也可直接放入 <code>.zip</code> / <code>.whl</code> 插件包；留空则不加载额外目录。插件由社区提供，请自行确认来源可靠</div>
+                </div>
+                <div class="setting-control stack-control">
+                  <div class="input-with-btn">
+                    <input type="text" id="settingPluginDir" placeholder="留空不加载额外插件目录" autocomplete="off" />
+                    <button class="btn ghost sm" id="browsePluginDir">浏览…</button>
+                    <button class="btn ghost sm" id="openPluginDirBtn">打开目录</button>
+                  </div>
+                  <div class="check-line" id="pluginDirHint"></div>
+                </div>
+              </div>
+              <div class="setting-row stack">
+                <div class="setting-info">
+                  <div class="setting-name">FFmpeg 音视频处理</div>
+                  <div class="setting-desc">合并高清视频流与音频流、转换 MP3 等音频、嵌入字幕与封面都需要它；请填写可执行文件完整路径或所在目录</div>
+                </div>
+                <div class="setting-control stack-control">
+                  <div class="tool-status-box" id="ffmpegStatusBox"></div>
+                  <div class="input-with-btn">
+                    <input type="text" id="settingFfmpeg" placeholder="ffmpeg（已加入 PATH）或完整路径，如 C:\ffmpeg\bin\ffmpeg.exe" autocomplete="off" />
+                    <button class="btn ghost sm" id="browseFfmpegBinary">浏览…</button>
+                    <button class="btn ghost sm" id="checkFfmpegBtn">检测</button>
+                    <button class="btn ghost sm" id="openFfmpegSiteBtn">获取 FFmpeg</button>
+                  </div>
+                  <div class="check-line" id="ffmpegCheckResult"></div>
+                </div>
+              </div>
+              <div class="setting-row stack">
+                <div class="setting-info">
+                  <div class="setting-name">JavaScript 运行时（可选）</div>
+                  <div class="setting-desc">YouTube 等站点的签名计算需要 JavaScript 运行时；检测到 Deno 时 yt-dlp 会自动使用，无需额外配置</div>
+                </div>
+                <div class="setting-control stack-control">
+                  <div class="tool-status-box" id="denoStatusBox"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-card">
+              <div class="setting-card-head">
+                <div class="setting-card-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></div>
+                <div><h3>关于与合规</h3><p>版本信息、运行日志与使用边界</p></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><div class="setting-name">万能抓取 OmniGrab <span id="aboutVersion">v2.5.0</span></div><div class="setting-desc">Electron 桌面应用 · 下载引擎 yt-dlp · 媒体处理 FFmpeg · 脚本运行时 Deno · 原生 HTTP / HLS / DASH 下载器 · 网页嗅探浏览器</div></div>
+                <div class="setting-control"><button class="btn ghost" id="openLogsSettingBtn">打开日志目录</button></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">使用边界</div>
+                  <div class="about-text">本工具仅用于保存你拥有版权、已获得明确授权，或本身可合法公开保存的内容。它不包含 DRM 破解、签名绕过或平台反爬能力，也不针对任何特定商业平台做适配。请遵守目标站点的服务条款与当地法律。</div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+          <div class="empty hidden" id="settingsEmpty">
+            <div class="empty-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg></div>
+            <div class="empty-title">没有匹配的设置项</div>
+            <div class="empty-desc">换个关键词试试，例如“代理”“目录”“字幕”“yt-dlp”。</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 剪贴板链接提示 -->
+  <div class="clipboard-bar hidden" id="clipboardBar">
+    <div class="clip-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.88 5"/><path d="M14 11a5 5 0 0 0-7.07 0L4.81 13.12a5 5 0 0 0 7.07 7.07L13.12 19"/></svg></div>
+    <div class="clip-main"><b>检测到剪贴板链接</b><span class="clip-url" id="clipboardUrl"></span></div>
+    <button class="btn primary sm" id="clipboardAnalyze">解析</button>
+    <button class="icon-btn sm" id="clipboardDismiss" title="忽略">×</button>
+  </div>
+
+  <!-- 直链与批量添加 -->
+  <div class="modal hidden" id="directModal">
+    <div class="modal-backdrop" data-close="directModal"></div>
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2>直链与批量添加</h2>
+        <button class="icon-btn" data-close="directModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="notice">普通视频页面请直接用首页「解析视频」，可以选清晰度和分 P。这里适合：HTTP 直链、m3u8 / mpd 播放列表、URL 列表文件，或一次粘贴多个链接。</div>
+        <label class="field">
+          <span class="field-label">链接（每行一个）</span>
+          <textarea id="directUrls" rows="5" placeholder="https://example.com/video.mp4&#10;https://example.com/playlist.m3u8&#10;https://www.bilibili.com/video/BV..."></textarea>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">下载方式</span>
+            <select id="directType">
+              <option value="auto">自动识别（推荐）</option>
+              <option value="http">HTTP 直链（多线程）</option>
+              <option value="hls">HLS (m3u8)</option>
+              <option value="dash">DASH (mpd)</option>
+              <option value="ytdlp">yt-dlp 站点 / 通用</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Cookie 方式</span>
+            <select id="directCookieMode">
+              <option value="inherit">跟随全局设置</option>
+              <option value="none">不使用</option>
+              <option value="file">Cookie 文件</option>
+              <option value="browser">读取浏览器 Cookie</option>
+            </select>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">Referer（可选，防盗链校验用）</span>
+            <input type="text" id="directReferer" placeholder="留空跟随全局设置" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span class="field-label">User-Agent（可选）</span>
+            <input type="text" id="directUserAgent" placeholder="留空跟随全局设置" autocomplete="off" />
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">URL 列表文件（可选，每行一个链接的 .txt）</span>
+          <div class="input-with-btn">
+            <input type="text" id="directUrlsFile" placeholder="按 yt-dlp -a 批量处理；填写后上方链接可留空" autocomplete="off" />
+            <button class="btn ghost sm" id="browseUrlsFile">浏览…</button>
+          </div>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">保存目录（可选）</span>
+            <div class="input-with-btn">
+              <input type="text" id="directDir" placeholder="留空使用默认下载目录" autocomplete="off" />
+              <button class="btn ghost sm" id="directDirBtn">浏览…</button>
+            </div>
+          </label>
+          <label class="field">
+            <span class="field-label">文件名（仅单条链接有效，可选）</span>
+            <input type="text" id="directFilename" placeholder="留空自动命名" autocomplete="off" />
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn ghost" data-close="directModal">取消</button>
+        <button class="btn primary" id="directSubmit">加入下载队列</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 确认弹窗 -->
+  <div class="modal hidden" id="confirmModal">
+    <div class="modal-backdrop" data-close="confirmModal"></div>
+    <div class="modal-panel sm">
+      <div class="modal-header">
+        <h2 id="confirmTitle">请确认</h2>
+        <button class="icon-btn" data-close="confirmModal">×</button>
+      </div>
+      <div class="modal-body"><div class="confirm-text" id="confirmMessage"></div></div>
+      <div class="modal-footer">
+        <button class="btn ghost" id="confirmCancel">取消</button>
+        <button class="btn primary danger" id="confirmOk">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>网页嗅探 · 万能抓取</title>
+  <link rel="stylesheet" href="sniffer.css" />
+</head>
+<body>
+  <header class="sniff-bar" id="sniffBar">
+    <div class="nav-btns">
+      <button class="nav-btn" id="backBtn" type="button" title="后退（Alt+←）" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></svg>
+      </button>
+      <button class="nav-btn" id="fwdBtn" type="button" title="前进（Alt+→）" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </button>
+      <button class="nav-btn" id="reloadBtn" type="button" title="刷新（F5）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 5v6h-6"/></svg>
+      </button>
+    </div>
+
+    <form class="addr" id="addrForm" autocomplete="off">
+      <span class="addr-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+      </span>
+      <input type="text" id="addrInput" placeholder="输入网址后回车开始嗅探，例如 https://example.com/watch/123" spellcheck="false" autocomplete="off" />
+      <button class="addr-go" type="submit" id="goBtn">前往</button>
+    </form>
+
+    <span class="bar-error hidden" id="barError"></span>
+
+    <button class="capture-btn" id="captureBtn" type="button" title="回到主窗口查看捕获到的媒体">
+      <span class="dot"></span>
+      <span id="captureCount">已捕获 0 条</span>
+    </button>
+  </header>
+
+  <main class="sniff-stage" id="stage">
+    <div class="welcome" id="welcome">
+      <div class="welcome-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.6"/><path d="M12 12 18.4 5.6"/><path d="M12 3v2"/><path d="M21 12h-2"/></svg>
+      </div>
+      <div class="welcome-title">网页嗅探浏览器</div>
+      <div class="welcome-desc">在上方地址栏输入任意网页地址并回车，然后像平常一样点击播放。页面实际加载的 HLS / DASH / MP4 等媒体地址会被自动记录，并连同 Referer、User-Agent 与 Cookie 交给内置下载器。</div>
+      <div class="welcome-steps">
+        <div class="welcome-step"><b>1</b><span>打开目标网页，等待页面加载完成</span></div>
+        <div class="welcome-step"><b>2</b><span>点击播放，让页面开始加载媒体流</span></div>
+        <div class="welcome-step"><b>3</b><span>点右上角「已捕获」回到主窗口下载</span></div>
+      </div>
+      <div class="welcome-note">只记录浏览器实际请求的未加密媒体流（.m3u8 / .mpd / .mp4 / .webm / .flv / 音频文件等），<b>不处理 DRM 加密内容</b>，也不会绕过登录或付费限制。请仅用于你有权下载的内容。</div>
+    </div>
+  </main>
+
+  <script src="sniffer.js"></script>
+</body>
+</html>

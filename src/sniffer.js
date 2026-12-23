@@ -906,6 +906,7 @@ class Sniffer {
         cookieHeader,
         cookieMode: 'none',
         embedMetadata: false,
+        webpageUrl: item.pageUrl || '',
       });
     }
     return inputs;

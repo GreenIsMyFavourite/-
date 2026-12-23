@@ -16,8 +16,8 @@
 | --- | --- |
 | 首页解析 | 粘贴链接一键解析；展示封面、标题、上传者、时长、站点；清晰度卡片（分辨率、编码、是否需合并、预估体积）；「视频 / 仅音频」切换；MP4 / MKV 容器；字幕语言与嵌入字幕、嵌入封面、嵌入元数据；自定义保存目录与文件名；多 P / 播放列表勾选（默认只勾第 1 个） |
 | 音频提取 | MP3 320K、M4A 256K、FLAC、WAV（由 FFmpeg 转码） |
-| 下载管理 | 多任务并发队列；实时进度、速度、剩余时间、阶段；暂停 / 继续 / 取消 / 重试 / 移除；打开文件与所在目录；全部暂停 / 全部继续 / 清除已完成；搜索与状态筛选 |
-| 下载历史 | 自动保存已完成记录（上限 500 条）；搜索、按站点筛选；重新下载（沿用当时的请求参数）、打开文件 / 目录、删除单条、清空；导出 CSV（带 BOM，Excel 可直接打开）/ JSON |
+| 下载管理 | 多任务并发队列；实时进度、速度、剩余时间、阶段；暂停 / 继续 / 取消 / 重试 / 移除；打开文件与所在目录；全部暂停 / 全部继续 / 清除已完成；搜索与状态筛选；所有状态栏均显示视频缩略图（下载中优先站点封面，完成后可用 FFmpeg 截帧）；右键条目可复制视频链接 / 媒体直链 / 缩略图链接、打开链接或文件；已完成但本地文件被删除的条目自动置灰并标注「文件已删除」 |
+| 下载历史 | 自动保存已完成记录（上限 500 条）；搜索、按站点筛选；缩略图展示与右键复制链接；本地文件被删除后条目置灰并标注；重新下载（沿用当时的请求参数）、打开文件 / 目录、删除单条、清空；导出 CSV（带 BOM，Excel 可直接打开）/ JSON |
 | 剪贴板监控 | 打开窗口时自动识别剪贴板里的链接，在底部提示条一键解析（可在设置关闭） |
 | 工具管理 | 自动检测 yt-dlp / FFmpeg / Deno（自定义路径 → 应用数据目录 → 应用内置 → 项目内置 → 系统 PATH）；支持路径测试与 yt-dlp 一键安装 / 更新（官方 release 下载到应用数据目录）；支持 yt-dlp 第三方提取器插件目录 |
 | 网络与 Cookie | 代理（HTTP / SOCKS5）、Cookie 文件（Netscape 格式）或读取浏览器 Cookie（Edge / Chrome / Firefox / Brave 等），可对单条任务覆盖；Chrome 系浏览器运行时会自动用句柄复制读取被锁定的 Cookie 数据库，无需关闭浏览器；支持全局与单条任务的 Referer / User-Agent 覆盖（内置下载器与 yt-dlp 共用） |
@@ -214,7 +214,7 @@ Partitions/sniffer/  网页嗅探窗口的独立会话数据（Cookie、缓存�
 ## 测试与打包
 
 ```bash
-npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + Cookie 回退测试 + 句柄读取单元测试 + yt-dlp 健壮性测试（中文 UTF-8 / 代理回退直连）+ 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录）
+npm test                  # 嗅探命名回归测试 + 页面标题提取测试 + 工具 / 缩略图与缺失检测单元测试 + Cookie 回退测试 + 句柄读取单元测试 + yt-dlp 健壮性测试（中文 UTF-8 / 代理回退直连）+ 本地冒烟测试（HTTP / HLS / DASH / yt-dlp / 批量 / 自定义请求头 / Cookie 传递 / 插件目录 + 历史记录 + 缩略图缓存）
 node test/smoke-test.js
 npm run make:icon         # 重新生成 build/icon.png 与 build/icon.ico（256px 为 PNG 帧，更小尺寸为 BMP 帧，确保 exe 与窗口图标被 Windows 正确识别；纯 Node 实现，无额外依赖）
 npm run prepare:tools     # 单独准备 / 校验 bin/ 下的 yt-dlp、Deno、FFmpeg、FFprobe
@@ -235,6 +235,7 @@ renderer/                      主界面（index.html / styles.css / app.js）�
 src/sniffer.js                 网页嗅探：独立会话、内嵌浏览视图、网络请求抓取、Cookie/Referer 收集与任务生成
 src/core/page-title.js         嗅探页面主视频标题提取：页面内注入脚本 + 候选项清洗 / 站点后缀剥离 / 站点名过滤
 src/core/manager.js            任务队列、调度、暂停/继续、历史写入
+src/core/media-store.js        缩略图缓存（下载目录/.omnigrab/thumbs，Windows 隐藏属性）、文件缺失检测
 src/core/ytdlp.js              yt-dlp 参数封装、解析输出归一化、预设与体积估算
 src/core/tools.js              工具检测（yt-dlp / ffmpeg / deno）与 yt-dlp 安装
 src/core/errors.js             yt-dlp 错误 → 中文友好提示

@@ -226,7 +226,13 @@ server.listen(0, '127.0.0.1', async () => {
     && completed.length === EXPECTED
     && completed.every((task) => fs.existsSync(task.outputPath) && fs.statSync(task.outputPath).size > 0);
   console.log(`历史记录：${manager.listHistory().length} 条 ${historyOk ? '✓' : '✗（与完成任务数不一致）'}`);
-  const passed = allOk && historyOk && pluginAnalyzeOk && negativeOk && negativeCookieOk;
+  // 等待异步缩略图任务结束（下载完成后由 FFmpeg 截帧写入隐藏目录）
+  try { await manager.media.whenIdle(); } catch (_) { /* ignore */ }
+  const thumbsDir = path.join(downloads, '.omnigrab', 'thumbs');
+  const thumbCount = fs.existsSync(thumbsDir) ? fs.readdirSync(thumbsDir).length : 0;
+  const thumbsOk = thumbCount > 0;
+  console.log(`缩略图缓存：${thumbCount} 张 ${thumbsOk ? '✓' : '✗'}`);
+  const passed = allOk && historyOk && pluginAnalyzeOk && negativeOk && negativeCookieOk && thumbsOk;
   console.log(passed ? '\nSMOKE TEST PASSED' : '\nSMOKE TEST FAILED');
   server.close();
   try { fs.rmSync(root, { recursive: true, force: true }); } catch (_) { /* ignore */ }

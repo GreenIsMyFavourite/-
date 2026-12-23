@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const channels = [
   'tasks', 'task-progress', 'task-status', 'history', 'tool-progress', 'tool-status', 'log', 'clipboard-link',
+  'thumb-updated',
   'sniff:items', 'sniff:state', 'sniff:focus-page', 'sniff:focus-address',
 ];
 
@@ -29,6 +30,11 @@ contextBridge.exposeInMainWorld('api', {
   clearHistory: () => ipcRenderer.invoke('history:clear'),
   redownloadHistory: (historyId) => ipcRenderer.invoke('history:redownload', historyId),
   exportHistory: (format) => ipcRenderer.invoke('history:export', format),
+
+  // 缩略图与文件删除检测
+  checkMissing: (force) => ipcRenderer.invoke('media:check-missing', Boolean(force)),
+  ensureThumbs: (limit) => ipcRenderer.invoke('media:ensure-thumbs', limit),
+  showMediaMenu: (payload) => ipcRenderer.invoke('media:context-menu', payload),
 
   getTools: () => ipcRenderer.invoke('tools:get'),
   checkToolPath: (kind, value) => ipcRenderer.invoke('tools:check-path', kind, value),

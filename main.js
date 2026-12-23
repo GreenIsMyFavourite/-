@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  app, BrowserWindow, ipcMain, dialog, Notification, shell, Menu, clipboard, nativeTheme,
+  app, BrowserWindow, ipcMain, dialog, Notification, shell, Menu, clipboard, nativeTheme, protocol,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -14,9 +14,17 @@ const { analyzeUrl } = require('./src/core/ytdlp');
 const { getBrowserInfo, closeBrowser } = require('./src/core/browser');
 const { Sniffer } = require('./src/sniffer');
 const { ensureDir, formatBytes } = require('./src/core/utils');
+const { MediaStore, isThumbKey, mimeForThumbFile } = require('./src/core/media-store');
 const { init: initLogger, log, getLogDir } = require('./src/core/logger');
 const { migrateLegacyUserData } = require('./src/core/migrate');
 const { setGlobalDispatcher, getGlobalDispatcher, ProxyAgent } = require('undici');
+
+const THUMB_SCHEME = 'omnigrab-thumb';
+// 自定义协议必须在 app ready 之前注册；用于在渲染层 <img> 中安全展示隐藏目录里的缩略图
+protocol.registerSchemesAsPrivileged([{
+  scheme: THUMB_SCHEME,
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+}]);
 
 if (process.platform === 'win32') app.setAppUserModelId('com.omnigrab.app');
 
@@ -39,6 +47,7 @@ let mainWindow = null;
 let manager = null;
 let store = null;
 let tools = null;
+let media = null;
 let sniffer = null;
 let installingYtdlp = false;
 let analyzeAbort = null;
@@ -87,6 +96,90 @@ function notify(title, body) {
   if (!Notification.isSupported() || !store || !store.settings.notifyOnComplete) return;
   const text = String(body || '').length > 140 ? `${String(body).slice(0, 137)}…` : String(body || '');
   try { new Notification({ title, body: text }).show(); } catch (_) { /* ignore */ }
+}
+
+// 缩略图协议：omnigrab-thumb://t/<key> -> 读取 <下载目录>/.omnigrab/thumbs/<key>.<ext>
+function registerMediaProtocol() {
+  protocol.handle(THUMB_SCHEME, (request) => {
+    try {
+      const parsed = new URL(request.url);
+      const key = decodeURIComponent(path.basename(parsed.pathname || ''));
+      const file = media && isThumbKey(key) ? media.fileFor(key) : '';
+      if (!file) return new Response('', { status: 404 });
+      const body = fs.readFileSync(file);
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': mimeForThumbFile(file),
+          'Cache-Control': 'no-store',
+        },
+      });
+    } catch (_) {
+      return new Response('', { status: 404 });
+    }
+  });
+}
+
+function mediaOutputs(record) {
+  const list = Array.isArray(record.outputs) ? record.outputs.filter(Boolean) : [];
+  if (list.length) return list;
+  return record.outputPath ? [record.outputPath] : [];
+}
+
+// 在任务/历史条目上右键：复制视频链接、打开页面、复制缩略图链接、重新拉取缩略图等
+function showMediaContextMenu(win, record) {
+  if (!record) return;
+  const mediaUrl = String(record.url || '').trim();
+  const pageUrl = String(record.webpageUrl || '').trim() || (record.type === 'ytdlp' ? mediaUrl : '');
+  const thumbUrl = String(record.thumbnail || '').trim();
+  const template = [];
+  const copyItem = (label, text) => template.push({ label, click: () => clipboard.writeText(String(text)) });
+  const isHttp = (text) => /^https?:\/\//i.test(String(text || ''));
+
+  if (isHttp(pageUrl)) {
+    copyItem('复制视频链接', pageUrl);
+    template.push({
+      label: '打开视频链接',
+      click: () => { shell.openExternal(pageUrl).catch(() => { /* ignore */ }); },
+    });
+  }
+  if (isHttp(mediaUrl) && mediaUrl !== pageUrl) {
+    copyItem(pageUrl ? '复制媒体直链' : '复制视频链接', mediaUrl);
+  }
+  if (record.urlsFile) {
+    copyItem('复制 URL 列表文件路径', record.urlsFile);
+  }
+  if (isHttp(thumbUrl)) copyItem('复制缩略图链接', thumbUrl);
+  if (template.length) template.push({ type: 'separator' });
+
+  const outputs = mediaOutputs(record);
+  const existing = outputs.find((file) => {
+    try { return fs.existsSync(file); } catch (_) { return false; }
+  });
+  if (existing) {
+    template.push({ label: '打开文件', click: () => { shell.openPath(existing).catch(() => { /* ignore */ }); } });
+    template.push({ label: '在文件夹中显示', click: () => shell.showItemInFolder(existing) });
+  } else if (record.dir) {
+    template.push({ label: '打开保存目录', click: () => { shell.openPath(record.dir).catch(() => { /* ignore */ }); } });
+  }
+
+  if (record.thumbKey || record.thumbnail || outputs.length) {
+    template.push({ type: 'separator' });
+    if (record.thumbKey) {
+      template.push({
+        label: '重新拉取缩略图',
+        click: () => {
+          if (media) media.refreshThumb(record).catch(() => { /* ignore */ });
+        },
+      });
+      const thumbFile = media && media.fileFor(record.thumbKey);
+      if (thumbFile) {
+        template.push({ label: '在文件夹中显示缩略图', click: () => shell.showItemInFolder(thumbFile) });
+      }
+    }
+  }
+  if (!template.length) return;
+  Menu.buildFromTemplate(template).popup({ window: win || undefined });
 }
 
 const defaultDispatcher = getGlobalDispatcher();
@@ -189,6 +282,7 @@ function bindIpc() {
       settings: store.settings,
       tasks: manager.list(),
       history: manager.listHistory(),
+      missing: manager.checkMissing(true),
       version: app.getVersion(),
       platform: process.platform,
       tools: tools.cache,
@@ -197,7 +291,13 @@ function bindIpc() {
 
   ipcMain.handle('settings:get', () => store.settings);
   ipcMain.handle('settings:save', async (_event, settings) => {
+    const prevDir = String((store.settings && store.settings.downloadDir) || '').trim().toLowerCase();
     const result = manager.updateSettings(settings);
+    const nextDir = String((result && result.downloadDir) || '').trim().toLowerCase();
+    if (nextDir && nextDir !== prevDir) {
+      // 下载目录变化后，缩略图隐藏目录跟随新目录；为已有记录补齐缩略图
+      setTimeout(() => { try { manager.ensureThumbnails(60); } catch (_) { /* ignore */ } }, 200);
+    }
     applyProxy(result.proxyUrl);
     nativeTheme.themeSource = result.theme === 'light' ? 'light' : (result.theme === 'system' ? 'system' : 'dark');
     try {
@@ -223,6 +323,21 @@ function bindIpc() {
   ipcMain.handle('history:remove', (_event, historyId) => manager.removeHistory(historyId));
   ipcMain.handle('history:clear', () => manager.clearHistory());
   ipcMain.handle('history:redownload', (_event, historyId) => manager.redownloadHistory(historyId));
+
+  // 媒体缩略图与文件存在性检测
+  ipcMain.handle('media:check-missing', (_event, force) => manager.checkMissing(Boolean(force)));
+  ipcMain.handle('media:ensure-thumbs', (_event, limit) => manager.ensureThumbnails(limit));
+  ipcMain.handle('media:context-menu', (event, payload = {}) => {
+    const kind = payload.kind === 'history' ? 'history' : 'task';
+    const id = String(payload.id || '');
+    const record = kind === 'history'
+      ? manager.history.find((item) => item && item.historyId === id)
+      : manager.getTask(id);
+    if (!record) return false;
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    showMediaContextMenu(win, record);
+    return true;
+  });
   ipcMain.handle('history:export', async (_event, format) => {
     const isCsv = format === 'csv';
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -550,8 +665,18 @@ if (!app.requestSingleInstanceLock()) {
       userDataDir: app.getPath('userData'),
       store,
     });
-    manager = new DownloadManager(store, { tools: tools.cache });
+    media = new MediaStore({
+      getDir: () => (store && store.settings && store.settings.downloadDir) || '',
+      getFfmpeg: () => {
+        const ff = (manager && manager.tools && manager.tools.ffmpeg) || (tools && tools.cache && tools.cache.ffmpeg);
+        return (ff && ff.ok && (ff.runPath || ff.path)) || (store && store.settings && store.settings.ffmpegPath) || 'ffmpeg';
+      },
+      log: (message) => log('WARN', `缩略图：${message}`),
+      onUpdate: (info) => send('thumb-updated', info),
+    });
+    manager = new DownloadManager(store, { tools: tools.cache, media });
     bindManagerEvents();
+    try { registerMediaProtocol(); } catch (err) { log('WARN', `注册缩略图协议失败：${err.message}`); }
     try {
       const detected = await tools.detectAll();
       manager.setTools(detected);

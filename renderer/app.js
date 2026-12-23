@@ -61,6 +61,7 @@ const state = {
   clipboard: '',
   installing: false,
   confirmResolver: null,
+  missing: { tasks: {}, history: {} },
   sniff: {
     items: [],
     selected: new Set(),
@@ -219,8 +220,12 @@ function switchPage(page) {
   if (page === 'downloads') {
     renderTaskStats();
     renderTasks();
+    refreshMissing(true);
+    ensureThumbs();
   } else if (page === 'history') {
     renderHistory();
+    refreshMissing(true);
+    ensureThumbs();
   } else if (page === 'settings') {
     fillSettingsForm();
     applySettingsSearch();
@@ -833,6 +838,8 @@ async function startDownload() {
         subLangs: h.subLangs,
         embedMetadata: h.embedMetadata,
         embedThumbnail: h.embedThumbnail,
+        webpageUrl: entry.url || result.webpageUrl || result.url,
+        thumbnail: entry.thumbnail || result.thumbnail || '',
         ...headerExtra,
       });
     }
@@ -858,6 +865,8 @@ async function startDownload() {
       subLangs: h.subLangs,
       embedMetadata: h.embedMetadata,
       embedThumbnail: h.embedThumbnail,
+      webpageUrl: result.webpageUrl || result.url,
+      thumbnail: result.thumbnail || '',
       ...headerExtra,
       ...(h.filename.trim() ? { filename: h.filename.trim() } : {}),
     });
@@ -1078,13 +1087,83 @@ function taskActionButtons(task) {
   return button('retry', 'retry', '重试', 'primary') + button('remove', 'trash', '移除记录', 'danger');
 }
 
-function taskAvatarHtml(task) {
-  if (task.type === 'http') return '<div class="task-avatar http">HTTP</div>';
-  if (task.type === 'hls') return '<div class="task-avatar hls">HLS</div>';
-  if (task.type === 'dash') return '<div class="task-avatar dash">DASH</div>';
-  const label = task.siteLabel || '网络';
-  const first = Array.from(label)[0] || '网';
-  return `<div class="task-avatar ytdlp">${escapeHtml(first)}</div>`;
+/* ===================== 缩略图与文件缺失状态 ===================== */
+function missingInfo(kind, id, active = true) {
+  const empty = { missing: false, partial: false };
+  if (!active) return empty;
+  const map = (state.missing && state.missing[kind]) || {};
+  return map[id] || empty;
+}
+
+function missingBadgeHtml(info) {
+  if (!info || (!info.missing && !info.partial)) return '';
+  if (info.missing) return '<span class="missing-tag" title="本地文件已被删除或移动">文件已删除</span>';
+  const count = info.total ? `（${info.missingCount}/${info.total}）` : '';
+  return `<span class="missing-tag partial" title="部分本地文件已被删除或移动">部分文件已删除${count}</span>`;
+}
+
+function thumbFallbackHtml(record) {
+  const type = String(record.type || '');
+  if (record.audioOnly) return '<span class="thumb-type audio">音频</span>';
+  if (type === 'http') return '<span class="thumb-type http">HTTP</span>';
+  if (type === 'hls') return '<span class="thumb-type hls">HLS</span>';
+  if (type === 'dash') return '<span class="thumb-type dash">DASH</span>';
+  const label = record.siteLabel || record.site || '视频';
+  return `<span class="thumb-type ytdlp">${escapeHtml(Array.from(String(label))[0] || '视')}</span>`;
+}
+
+function mediaThumbHtml(record) {
+  const key = String(record.thumbKey || '');
+  const img = key ? `<img class="thumb-img" src="omnigrab-thumb://t/${encodeURIComponent(key)}" alt="" loading="lazy" draggable="false" />` : '';
+  const duration = formatDuration(record.duration);
+  return `<div class="media-thumb" data-thumb-key="${escapeHtml(key)}" title="右键可复制视频链接">${img}<div class="thumb-fallback">${thumbFallbackHtml(record)}</div>${duration ? `<span class="thumb-duration">${escapeHtml(duration)}</span>` : ''}</div>`;
+}
+
+function applyMissingMap(map) {
+  const next = {
+    tasks: (map && map.tasks && typeof map.tasks === 'object') ? map.tasks : {},
+    history: (map && map.history && typeof map.history === 'object') ? map.history : {},
+  };
+  // 清理已不存在的任务/历史记录，避免映射无限增长
+  const taskIds = new Set(state.tasks.map((task) => task.id));
+  const histIds = new Set(state.history.map((item) => item.historyId));
+  for (const id of Object.keys(next.tasks)) if (!taskIds.has(id)) delete next.tasks[id];
+  for (const id of Object.keys(next.history)) if (!histIds.has(id)) delete next.history[id];
+  if (JSON.stringify(next) === JSON.stringify(state.missing)) return false;
+  state.missing = next;
+  if (state.page === 'downloads') renderTasks();
+  else if (state.page === 'history') renderHistory();
+  return true;
+}
+
+let missingChecking = false;
+async function refreshMissing(force = false) {
+  if (missingChecking) return;
+  missingChecking = true;
+  try {
+    const map = await bridge.checkMissing(Boolean(force));
+    applyMissingMap(map);
+  } catch (_) { /* 检测失败不影响列表展示 */ }
+  finally { missingChecking = false; }
+}
+
+let thumbsEnsureAt = 0;
+function ensureThumbs() {
+  const now = Date.now();
+  if (now - thumbsEnsureAt < 1500) return;
+  thumbsEnsureAt = now;
+  try { Promise.resolve(bridge.ensureThumbs(120)).catch(() => {}); } catch (_) { /* ignore */ }
+}
+
+let thumbRefreshTimer = null;
+function scheduleThumbRefresh() {
+  if (state.page !== 'downloads' && state.page !== 'history') return;
+  if (thumbRefreshTimer) return;
+  thumbRefreshTimer = setTimeout(() => {
+    thumbRefreshTimer = null;
+    if (state.page === 'downloads') renderTasks();
+    else if (state.page === 'history') renderHistory();
+  }, 250);
 }
 
 function taskCardHtml(task) {
@@ -1092,6 +1171,8 @@ function taskCardHtml(task) {
   const progress = progressInfo(task);
   const meta = metaText(task);
   const title = task.title || task.filename || '未命名任务';
+  const miss = missingInfo('tasks', task.id, task.status === 'completed');
+  const missClass = miss.missing ? ' missing' : (miss.partial ? ' partial-missing' : '');
   const subParts = [];
   const type = String(task.type || '');
   if (type === 'ytdlp') subParts.push(task.siteLabel || '站点视频');
@@ -1106,13 +1187,14 @@ function taskCardHtml(task) {
   const errorHtml = task.error
     ? `<div class="task-error"><div>${escapeHtml(task.error)}</div>${task.errorRaw ? `<details><summary>查看 yt-dlp 原始输出</summary><pre>${escapeHtml(task.errorRaw)}</pre></details>` : ''}</div>`
     : '';
-  return `<div class="task-card" data-id="${id}" data-status="${escapeHtml(task.status)}">
+  return `<div class="task-card${missClass}" data-id="${id}" data-status="${escapeHtml(task.status)}">
     <div class="task-top">
-      ${taskAvatarHtml(task)}
+      ${mediaThumbHtml(task)}
       <div class="task-main">
         <div class="task-title-row">
           <span class="task-name" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
           <span class="status-badge status-${escapeHtml(task.status)}">${STATUS_TEXT[task.status] || escapeHtml(task.status)}</span>
+          ${missingBadgeHtml(miss)}
         </div>
         <div class="task-sub">${subParts.map(escapeHtml).join('<span class="dot">·</span>')}${fileText}</div>
       </div>
@@ -1264,8 +1346,9 @@ function bindDownloadsEvents() {
     const button = event.target.closest('[data-action]');
     if (!button) return;
     try { await handleTaskAction(button.dataset.action, button.dataset.id); }
-    catch (err) { toast(errText(err), true); }
+    catch (err) { toast(errText(err), true); refreshMissing(true); }
   });
+  bindCardContextMenu('#taskList', '.task-card', 'task', 'id');
   $('#pauseAllBtn').addEventListener('click', async () => {
     const list = state.tasks.filter((task) => ['downloading', 'queued'].includes(task.status));
     if (!list.length) { toast('没有正在下载或等待中的任务'); return; }
@@ -1300,7 +1383,8 @@ function historyCardHtml(item) {
   const outputs = Array.isArray(item.outputs) && item.outputs.length ? item.outputs : (item.outputPath ? [item.outputPath] : []);
   const title = item.title || item.filename || '未命名视频';
   const site = item.siteLabel || item.site || '网络视频';
-  const first = Array.from(site)[0] || '视';
+  const miss = missingInfo('history', item.historyId, true);
+  const missClass = miss.missing ? ' missing' : (miss.partial ? ' partial-missing' : '');
   const metaParts = [];
   if (item.uploader) metaParts.push(item.uploader);
   if (item.completedAt || item.finishedAt) metaParts.push(formatDate(item.completedAt || item.finishedAt));
@@ -1310,12 +1394,13 @@ function historyCardHtml(item) {
   const badges = [`<span class="badge site">${escapeHtml(site)}</span>`];
   if (item.formatLabel) badges.push(`<span class="badge">${escapeHtml(item.formatLabel)}</span>`);
   if (outputs.length > 1) badges.push(`<span class="badge purple">${outputs.length} 个文件</span>`);
-  return `<div class="history-card" data-hid="${escapeHtml(item.historyId)}">
-    <div class="history-avatar">${escapeHtml(first)}</div>
+  return `<div class="history-card${missClass}" data-hid="${escapeHtml(item.historyId)}">
+    ${mediaThumbHtml(item)}
     <div class="history-main">
       <div class="history-title-row">
         <span class="history-title">${escapeHtml(title)}</span>
         ${badges.join('')}
+        ${missingBadgeHtml(miss)}
       </div>
       <div class="history-meta">${metaParts.filter(Boolean).map(escapeHtml).join(' · ')}</div>
       <div class="history-path" title="${escapeHtml(outputs[0] || item.outputPath || '')}">${escapeHtml(outputs[0] || item.outputPath || '')}</div>
@@ -1419,8 +1504,10 @@ function bindHistoryEvents() {
       }
     } catch (err) {
       toast(errText(err), true);
+      refreshMissing(true);
     }
   });
+  bindCardContextMenu('#historyList', '.history-card', 'history', 'hid');
   $('#exportJsonBtn').addEventListener('click', () => exportHistory('json'));
   $('#exportCsvBtn').addEventListener('click', () => exportHistory('csv'));
   $('#clearHistoryBtn').addEventListener('click', async () => {
@@ -2047,6 +2134,20 @@ function bindClipboardEvents() {
   });
 }
 
+function bindCardContextMenu(containerSelector, cardSelector, kind, idKey) {
+  const container = $(containerSelector);
+  if (!container) return;
+  container.addEventListener('contextmenu', async (event) => {
+    const card = event.target.closest(cardSelector);
+    if (!card) return;
+    event.preventDefault();
+    const id = card.dataset[idKey];
+    if (!id) return;
+    try { await bridge.showMediaMenu({ kind, id }); }
+    catch (err) { toast(errText(err), true); }
+  });
+}
+
 /* ===================== 全局事件与桥接 ===================== */
 function bindBridgeEvents() {
   bridge.on('tasks', (tasks) => {
@@ -2072,6 +2173,7 @@ function bindBridgeEvents() {
     state.history = Array.isArray(history) ? history : [];
     if (state.page === 'history') renderHistory();
   });
+  bridge.on('thumb-updated', () => scheduleThumbRefresh());
   bridge.on('tool-status', (tools) => {
     if (!tools) return;
     state.tools = tools;
@@ -2102,6 +2204,25 @@ function bindBridgeEvents() {
 }
 
 function bindGlobalEvents() {
+  // 缩略图加载成功/失败：失败时移除 <img>，露出底下的占位图标
+  document.addEventListener('load', (event) => {
+    const img = event.target;
+    if (img && img.classList && img.classList.contains('thumb-img')) img.classList.add('loaded');
+  }, true);
+  document.addEventListener('error', (event) => {
+    const img = event.target;
+    if (!img || !img.classList || !img.classList.contains('thumb-img')) return;
+    const box = img.closest('.media-thumb');
+    if (box) box.classList.add('no-thumb');
+    img.remove();
+  }, true);
+  window.addEventListener('focus', () => {
+    if (state.page === 'downloads' || state.page === 'history') refreshMissing(true);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (state.page === 'downloads' || state.page === 'history') refreshMissing(true);
+  });
   $('#nav').addEventListener('click', (event) => {
     const item = event.target.closest('.nav-item');
     if (!item) return;
@@ -2149,6 +2270,10 @@ async function init() {
   state.settings = boot.settings || {};
   state.tasks = Array.isArray(boot.tasks) ? boot.tasks : [];
   state.history = Array.isArray(boot.history) ? boot.history : [];
+  state.missing = {
+    tasks: (boot.missing && boot.missing.tasks) || {},
+    history: (boot.missing && boot.missing.history) || {},
+  };
   state.tools = boot.tools || {};
   state.version = boot.version || '2.8.2';
   state.theme = state.settings.theme || 'dark';
@@ -2164,6 +2289,10 @@ async function init() {
   renderHomeResult();
   renderNavBadge();
   renderSniff();
+  setInterval(() => {
+    if (document.hidden) return;
+    if (state.page === 'downloads' || state.page === 'history') refreshMissing();
+  }, 4000);
   Promise.all([bridge.getSniffState(), bridge.getSniffItems()])
     .then(([snapshot, items]) => {
       state.sniff.items = Array.isArray(items) ? items : [];

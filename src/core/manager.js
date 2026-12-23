@@ -9,6 +9,9 @@ const {
   stripKnownExt, cleanHeaderValue,
 } = require('./utils');
 const { isCookieDbLocked, isLoginRequired } = require('./errors');
+const {
+  MediaStore, thumbKeyFor, missingState, firstExistingOutput,
+} = require('./media-store');
 const HttpDownloader = require('./downloaders/http');
 const HlsDownloader = require('./downloaders/hls');
 const DashDownloader = require('./downloaders/dash');
@@ -26,6 +29,11 @@ const ACTIVE_STATUSES = new Set(['downloading', 'pausing', 'queued', 'paused']);
 function clampErrorRaw(value) {
   const text = String(value || '');
   return text.length > MAX_ERROR_RAW ? `${text.slice(0, MAX_ERROR_RAW)}…` : text;
+}
+
+function cleanHttpUrl(value) {
+  const text = String(value ?? '').trim();
+  return /^https?:\/\//i.test(text) ? text : '';
 }
 
 // 代理链路异常（TLS 被重置、CDN 无法经代理访问等）：用于判断是否值得改直连再试一次
@@ -120,7 +128,94 @@ class DownloadManager extends EventEmitter {
     this._directHosts = new Map();
     // EventEmitter 的 'error' 事件在没有监听器时会抛出并覆盖真实任务错误（如测试/脚本直接使用 manager 时）
     this.on('error', () => {});
+    this.media = options.media || new MediaStore({
+      getDir: () => (this.settings && this.settings.downloadDir) || '',
+      getFfmpeg: () => {
+        const ff = this.tools && this.tools.ffmpeg;
+        return (ff && ff.ok && (ff.runPath || ff.path)) || (this.settings && this.settings.ffmpegPath) || 'ffmpeg';
+      },
+      log: (message) => this.emit('log', message),
+    });
+    this._missingCache = null;
+    this._ensureRecordKeys();
     this.pruneTasks();
+    this._pruneThumbs();
+  }
+
+  // 旧版本保存的任务/历史没有 thumbKey，按链接补算，保证升级后也能展示缩略图
+  _ensureRecordKeys() {
+    for (const record of [...this.tasks, ...this.history]) {
+      if (!record || typeof record !== 'object') continue;
+      if (!record.thumbKey && record.url) record.thumbKey = thumbKeyFor(record.url, record.playlistIndex || 0);
+    }
+  }
+
+  _pruneThumbs() {
+    if (!this.media || typeof this.media.prune !== 'function') return;
+    const run = () => { try { this.media.prune(this.thumbKeysInUse()); } catch (_) { /* ignore */ } };
+    const timer = setTimeout(run, 1500);
+    if (timer.unref) timer.unref();
+  }
+
+  thumbKeysInUse() {
+    const keys = new Set();
+    for (const record of [...this.tasks, ...this.history]) {
+      if (record && record.thumbKey) keys.add(record.thumbKey);
+    }
+    return keys;
+  }
+
+  _warmThumb(record) {
+    if (!this.media || !record || !record.thumbKey) return;
+    try {
+      const job = this.media.ensureThumb(record);
+      if (job && typeof job.catch === 'function') job.catch(() => { /* 缩略图失败不影响任务 */ });
+    } catch (_) { /* ignore */ }
+  }
+
+  // 检测已完成任务与历史记录对应的文件是否被用户删除（结果缓存 800ms，配合界面轮询）
+  checkMissing(force = false) {
+    const now = Date.now();
+    if (!force && this._missingCache && now - this._missingCache.at < 800) return this._missingCache.data;
+    const tasks = {};
+    for (const task of this.tasks) {
+      if (!task || task.status !== 'completed') continue;
+      const state = missingState(task);
+      if (state.missing || state.partial) {
+        tasks[task.id] = { missing: state.missing, partial: state.partial, missingCount: state.missingCount, total: state.total };
+      }
+    }
+    const history = {};
+    for (const item of this.history) {
+      if (!item) continue;
+      const state = missingState(item);
+      if (state.missing || state.partial) {
+        history[item.historyId] = { missing: state.missing, partial: state.partial, missingCount: state.missingCount, total: state.total };
+      }
+    }
+    const data = { tasks, history };
+    this._missingCache = { at: now, data };
+    return data;
+  }
+
+  // 为旧记录补齐缩略图（界面进入下载管理/下载历史时调用），每次限制数量避免阻塞
+  ensureThumbnails(limit = 120) {
+    const max = Math.max(1, Math.min(500, Number(limit) || 120));
+    const seen = new Set();
+    let queued = 0;
+    const consider = (record) => {
+      if (queued >= max || !record || !record.thumbKey || seen.has(record.thumbKey)) return;
+      if (this.media.has(record.thumbKey)) return;
+      const hasRemote = /^https?:\/\//i.test(String(record.thumbnail || ''));
+      const hasFile = Boolean(firstExistingOutput(record));
+      if (!hasRemote && !hasFile) return;
+      seen.add(record.thumbKey);
+      queued += 1;
+      this._warmThumb(record);
+    };
+    for (const task of this.tasks) consider(task);
+    for (const item of this.history) consider(item);
+    return queued;
   }
 
   // 清理过旧的非活动任务，避免 tasks.json 与界面列表无限增长
@@ -211,6 +306,7 @@ class DownloadManager extends EventEmitter {
       heightCap: record.heightCap, formatSelector: record.formatSelector, subtitles: record.subtitles,
       subLangs: record.subLangs, embedMetadata: record.embedMetadata, embedThumbnail: record.embedThumbnail,
       referer: record.referer, userAgent: record.userAgent, cookieHeader: record.cookieHeader,
+      playlistIndex: record.playlistIndex, webpageUrl: record.webpageUrl, thumbnail: record.thumbnail,
     };
     return this.addTask({ ...request });
   }
@@ -233,6 +329,7 @@ class DownloadManager extends EventEmitter {
       this.emit('change', this.list());
       this.schedule();
     }
+    this._warmThumb(task);
     return this.snapshot(task);
   }
 
@@ -299,13 +396,18 @@ class DownloadManager extends EventEmitter {
       userAgent: cleanHeaderValue(input.userAgent),
       // 网页嗅探带入的 Cookie（下载请求头；全局 Cookie 设置仍然独立生效）
       cookieHeader: cleanHeaderValue(input.cookieHeader),
+      // 来源页面与封面：用于列表缩略图与右键复制链接
+      webpageUrl: cleanHttpUrl(input.webpageUrl) || (type === 'ytdlp' ? url : ''),
+      thumbnail: cleanHttpUrl(input.thumbnail),
       ...(customFilename ? { filename } : {}),
     };
+    const thumbKey = thumbKeyFor(url, Number(input.playlistIndex) || 0);
 
     const task = {
       id: uid(),
       ...request,
       request: { ...request },
+      thumbKey,
       filename,
       customFilename,
       outputPath,
@@ -358,6 +460,7 @@ class DownloadManager extends EventEmitter {
       this.persist();
       this.emit('change', this.list());
       this.schedule();
+      created.forEach((task) => this._warmThumb(task));
     }
     return created.map((task) => this.snapshot(task));
   }
@@ -641,6 +744,7 @@ class DownloadManager extends EventEmitter {
           this.finalizeCompleted(task);
           this.addHistory(task);
           this.emitEvent('completed', task);
+          this._warmThumb(task);
           lastError = null;
           break;
         } catch (err) {

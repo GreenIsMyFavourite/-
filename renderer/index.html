@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: omnigrab-thumb:; connect-src 'self'; font-src 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>万能抓取 · 通用视频下载器</title>
   <link rel="stylesheet" href="styles.css" />
@@ -176,7 +176,7 @@
         <header class="page-header">
           <div>
             <h1>下载管理</h1>
-            <p class="subtitle">多任务并行 · 失败自动重试 · 暂停后可从断点继续</p>
+            <p class="subtitle">多任务并行 · 失败自动重试 · 暂停后可从断点继续 · 右键条目可复制视频链接</p>
           </div>
           <div class="header-actions">
             <button class="btn ghost" id="pauseAllBtn">暂停全部</button>
@@ -297,7 +297,7 @@
         <header class="page-header">
           <div>
             <h1>下载历史</h1>
-            <p class="subtitle">已完成的下载会保存在这里，可随时重新下载、打开文件或导出记录</p>
+            <p class="subtitle">已完成的下载会保存在这里，可随时重新下载、打开文件或导出记录 · 右键条目可复制视频链接</p>
           </div>
           <div class="header-actions">
             <button class="btn ghost" id="exportJsonBtn">导出 JSON</button>

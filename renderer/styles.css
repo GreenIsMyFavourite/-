@@ -620,11 +620,48 @@ button:focus-visible, a:focus-visible, .nav-item:focus-visible, .tab:focus-visib
 /* ===================== 下载任务卡片 ===================== */
 .task-card {
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-  padding: 15px 17px 13px; margin-bottom: 10px; transition: border-color .15s, box-shadow .15s;
+  padding: 15px 17px 13px; margin-bottom: 10px; transition: border-color .15s, box-shadow .15s, opacity .15s, filter .15s;
   animation: rise .2s ease;
 }
 .task-card:hover { border-color: rgba(255, 107, 53, .34); box-shadow: var(--shadow-sm); }
 .task-top { display: flex; align-items: flex-start; gap: 12px; }
+
+/* 缩略图（任务与历史共用） */
+.media-thumb {
+  width: 104px; flex: 0 0 104px; aspect-ratio: 16 / 9; border-radius: 9px; overflow: hidden;
+  position: relative; background: linear-gradient(135deg, #2a1a12, #3d2317 55%, #1c1410);
+  box-shadow: inset 0 0 0 1px rgba(255, 236, 210, .08); user-select: none;
+}
+.thumb-img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
+  opacity: 0; transition: opacity .18s ease; pointer-events: none;
+}
+.thumb-img.loaded { opacity: 1; }
+.thumb-fallback { position: absolute; inset: 0; display: grid; place-items: center; }
+.thumb-type {
+  font-family: var(--font-display); font-weight: 750; font-size: 13px; letter-spacing: .3px;
+  color: rgba(255, 236, 210, .84);
+}
+.thumb-type.http { color: #ffb98a; }
+.thumb-type.hls { color: #b9a6ff; }
+.thumb-type.dash { color: #8fe0c8; }
+.thumb-type.audio { color: #ffd98a; font-size: 12px; }
+.thumb-type.ytdlp { font-size: 17px; }
+.thumb-duration {
+  position: absolute; right: 5px; bottom: 5px; background: rgba(8, 7, 6, .78); color: #fff;
+  font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
+  font-variant-numeric: tabular-nums; line-height: 1.4; backdrop-filter: blur(4px);
+}
+
+/* 文件已被删除（条目置灰） */
+.task-card.missing, .history-card.missing { opacity: .55; filter: grayscale(.85); }
+.task-card.missing:hover, .history-card.missing:hover { opacity: .72; }
+.task-card.partial-missing, .history-card.partial-missing { border-color: rgba(240, 178, 74, .38); }
+.missing-tag {
+  font-size: 10.5px; padding: 2px 8px; border-radius: 999px; font-weight: 650; white-space: nowrap;
+  background: var(--panel-3); color: var(--muted); border: 1px solid var(--border-soft);
+}
+.missing-tag.partial { background: var(--warning-soft); color: var(--warning); border-color: transparent; }
 .task-avatar {
   width: 38px; height: 38px; flex: 0 0 38px; border-radius: 9px; display: grid; place-items: center;
   font-weight: 750; font-size: 13px; background: var(--accent-soft); color: var(--accent-text); overflow: hidden;

@@ -208,6 +208,8 @@ function toNetscapeCookies(cookies) {
 // 复制 profile 再起临时实例的方式读不到登录态；此时改为在 Edge 未运行时，
 // 直接以真实配置目录启动无界面 Edge 并临时加载导出扩展，由 Edge 自己解密后经本机回环提交 Cookie。
 const EDGE_EXPORT_CACHE_TTL = 10 * 60 * 1000;
+// Edge 运行中无法再启动临时实例导出时，允许回退使用的旧缓存时效（登录 Cookie 有效期通常远长于该值）
+const EDGE_EXPORT_STALE_TTL = 12 * 60 * 60 * 1000;
 let edgeCookieCache = null; // { key, at, cookies }
 
 function writeCookieFileFromList(cookies) {
@@ -350,6 +352,16 @@ async function exportEdgeCookiesViaExtension(profile, exe, timeoutMs) {
   }
 }
 
+// 等待浏览器进程完全退出（刚结束进程或后台自启时可能短暂仍有 msedge.exe / chrome.exe）
+async function waitBrowserStopped(browser, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (!(await isBrowserRunning(browser))) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(200);
+  }
+}
+
 // Edge 应用绑定加密专用：要求 Edge 未运行，使用真实配置目录导出 Cookie。
 // 返回 { file, cleanup }；Edge 运行中、启动失败或无 Cookie 时返回 null。
 async function createEdgeCookieFile(settings, options = {}) {
@@ -357,13 +369,22 @@ async function createEdgeCookieFile(settings, options = {}) {
   const profile = resolveChromiumProfile(settings);
   if (!profile || profile.browser !== 'edge') return null;
   const cacheKey = `${profile.userDataDir}|${profile.profileDir}`;
-  if (edgeCookieCache && edgeCookieCache.key === cacheKey
-    && Date.now() - edgeCookieCache.at < EDGE_EXPORT_CACHE_TTL) {
+  const cacheAge = edgeCookieCache && edgeCookieCache.key === cacheKey
+    ? Date.now() - edgeCookieCache.at : Infinity;
+  if (cacheAge < EDGE_EXPORT_CACHE_TTL) {
     return writeCookieFileFromList(edgeCookieCache.cookies);
   }
   if (await isBrowserRunning(profile.browser)) {
-    edgeCookieCache = null;
-    return null;
+    // Edge 正在运行：无法以真实配置目录再开实例导出，优先复用此前导出的缓存，
+    // 避免「解析时 Edge 没开、下载时 Edge 已打开」导致下载阶段拿不到 Cookie
+    if (cacheAge < EDGE_EXPORT_STALE_TTL) {
+      return writeCookieFileFromList(edgeCookieCache.cookies);
+    }
+    // 没有缓存时稍等片刻，给刚关闭的 Edge 残留进程退出时间
+    if (!(await waitBrowserStopped(profile.browser, 1500))) {
+      edgeCookieCache = null;
+      return null;
+    }
   }
   const exe = options.executable || findBrowserExecutable('edge');
   if (!exe) return null;

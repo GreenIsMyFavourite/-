@@ -135,6 +135,9 @@ class DownloadManager extends EventEmitter {
       log: (message) => this.emit('log', message),
     });
     this._missingCache = null;
+    // 下载阶段因浏览器占用/加密导致无 Cookie 重试后仍要求登录时，由主进程提供的交互钩子：
+    // 询问用户是否关闭浏览器并自动重试（返回 true 表示已关闭，可继续重试）
+    this._cookiePrompt = null;
     this._ensureRecordKeys();
     this.pruneTasks();
     this._pruneThumbs();
@@ -239,6 +242,10 @@ class DownloadManager extends EventEmitter {
 
   setTools(tools) {
     this.tools = tools || {};
+  }
+
+  setCookiePrompt(handler) {
+    this._cookiePrompt = typeof handler === 'function' ? handler : null;
   }
 
   getTask(id) {
@@ -733,6 +740,7 @@ class DownloadManager extends EventEmitter {
       const Downloader = DOWNLOADERS[task.type];
       if (!Downloader) throw Object.assign(new Error(`无法识别的下载类型：${task.type || '空'}`), { retryable: false });
       let attempt = 0;
+      let finalErrorText = '';
       while (attempt < maxAttempts) {
         attempt += 1;
         task.attempt = attempt;
@@ -748,6 +756,7 @@ class DownloadManager extends EventEmitter {
         } catch (err) {
           if (controller.canceled || err instanceof CancelError) throw err;
           if (err instanceof PauseError || controller.paused) throw new PauseError();
+          finalErrorText = '';
           // 浏览器 Cookie 不可用（数据库被占用 / 应用绑定加密无法解密）：自动改为不带浏览器 Cookie 重试，不消耗重试次数
           const effectiveCookieMode = task.cookieMode && task.cookieMode !== 'inherit'
             ? task.cookieMode : this.settings.cookieMode;
@@ -785,11 +794,44 @@ class DownloadManager extends EventEmitter {
           }
           lastError = err;
           const skippedCookieNeedsLogin = task._noCookie && isLoginRequired(`${err.raw || ''}\n${err.message || ''}`);
-          task.error = clampErrorRaw(skippedCookieNeedsLogin
+          // 浏览器运行中/加密导致 Cookie 被跳过，但内容实际需要登录：与解析阶段一致，
+          // 询问用户是否关闭浏览器后自动重新带 Cookie 下载，而不是直接失败让用户手动重试
+          if (skippedCookieNeedsLogin && !task._cookiePromptTried && this._cookiePrompt
+            && effectiveCookieMode === 'browser') {
+            task._cookiePromptTried = true;
+            let handled = false;
+            try {
+              handled = await this._cookiePrompt({
+                task: this.snapshot(task),
+                browser: String(this.settings.cookieBrowser || '').trim(),
+                reason: task._cookieSkipReason === 'decrypt' ? 'decrypt' : 'locked',
+              });
+            } catch (promptErr) {
+              this.emit('log', `处理 Cookie 弹窗失败：${promptErr.message}`, { toast: false });
+            }
+            if (handled) {
+              task._noCookie = false;
+              delete task._cookieSkipReason;
+              task.error = '';
+              task.errorRaw = '';
+              task.attempt = 0;
+              lastError = null;
+              attempt -= 1;
+              this.emitEvent('status', task);
+              continue;
+            }
+          }
+          const guidance = skippedCookieNeedsLogin
             ? (task._cookieSkipReason === 'decrypt'
-              ? '需要登录 Cookie，但当前无法自动解密浏览器 Cookie（新版浏览器应用绑定加密）：请完全退出浏览器后点击「重试」（OmniGrab 会临时读取登录态），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
-              : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库：请完全退出浏览器后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt')
-            : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
+              ? (task._cookiePromptTried
+                ? '需要登录 Cookie，但仍无法自动解密浏览器 Cookie：请稍等片刻后点击「重试」，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
+                : '需要登录 Cookie，但当前无法自动解密浏览器 Cookie（新版浏览器应用绑定加密）：请完全退出浏览器后点击「重试」（OmniGrab 会临时读取登录态），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt')
+              : (task._cookiePromptTried
+                ? '需要登录 Cookie，但关闭浏览器后仍无法读取 Cookie 数据库：请确认浏览器没有在后台自动重启后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt'
+                : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库：请完全退出浏览器后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt'))
+            : '';
+          task.error = clampErrorRaw(skippedCookieNeedsLogin ? guidance : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
+          if (skippedCookieNeedsLogin) finalErrorText = task.error;
           task.errorRaw = clampErrorRaw(err.raw || '');
           task.bytesDone = 0;
           task.bytesTotal = 0;
@@ -803,7 +845,7 @@ class DownloadManager extends EventEmitter {
       }
       if (lastError) {
         task.status = 'error';
-        task.error = clampErrorRaw(lastError.message);
+        task.error = clampErrorRaw(finalErrorText || lastError.message);
         task.errorRaw = clampErrorRaw(lastError.raw || '');
         task.speed = 0;
         task.eta = 0;
@@ -839,6 +881,7 @@ class DownloadManager extends EventEmitter {
       delete task._noProxy;
       delete task._noCookie;
       delete task._cookieSkipReason;
+      delete task._cookiePromptTried;
       delete task._emitProgress;
       delete task._samples;
       this.running = Math.max(0, this.running - 1);

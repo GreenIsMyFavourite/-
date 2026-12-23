@@ -11,7 +11,7 @@ const { Store } = require('./src/core/store');
 const { DownloadManager } = require('./src/core/manager');
 const { ToolManager } = require('./src/core/tools');
 const { analyzeUrl } = require('./src/core/ytdlp');
-const { getBrowserInfo, closeBrowser } = require('./src/core/browser');
+const { getBrowserInfo, isBrowserRunning, closeBrowser } = require('./src/core/browser');
 const { Sniffer } = require('./src/sniffer');
 const { ensureDir, formatBytes } = require('./src/core/utils');
 const { MediaStore, isThumbKey, mimeForThumbFile } = require('./src/core/media-store');
@@ -245,6 +245,41 @@ function bindManagerEvents() {
     // 自动回退（代理改直连、Cookie 跳过重试）只写日志，不当作错误弹窗打扰用户
     if (!meta || meta.toast !== false) send('log', message);
   });
+
+  // 下载阶段 Cookie 被跳过但内容需要登录：与解析阶段一样，询问用户是否关闭浏览器后自动重试
+  manager.setCookiePrompt(async ({ task, browser, reason }) => {
+    if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return false;
+    const key = String(browser || '').trim();
+    if (!key) return false;
+    const info = getBrowserInfo(key);
+    if (!info || !info.processes.length) return false;
+    try {
+      if (!(await isBrowserRunning(key))) return false;
+    } catch (_) { return false; }
+    const name = (task && (task.filename || task.title)) || '该任务';
+    const decryptCase = reason === 'decrypt';
+    const choice = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: [`关闭 ${info.label} 并重试`, '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      title: '需要登录 Cookie',
+      message: decryptCase
+        ? `下载「${name}」需要登录 Cookie，但当前无法自动解密 ${info.label} 的 Cookie（新版浏览器应用绑定加密），需要在 ${info.label} 未运行时读取登录态。`
+        : `下载「${name}」需要登录 Cookie，但 ${info.label} 正在运行，占用了 Cookie 数据库。`,
+      detail: `点击「关闭 ${info.label} 并重试」会结束所有 ${info.label} 进程（未保存的网页内容可能丢失），然后自动通过 ${info.label} 临时无界面实例读取 Cookie 并继续下载。\n也可以先手动完全退出 ${info.label}，再点任务上的「重试」；或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
+      noLink: true,
+    });
+    if (choice.response !== 0) return false;
+    log('WARN', `下载 ${name} 需要登录 Cookie，正在关闭 ${info.label} 以读取 Cookie`);
+    const closed = await closeBrowser(key);
+    if (!closed.ok) {
+      log('WARN', `无法关闭 ${info.label}，未能读取 Cookie`);
+      return false;
+    }
+    log('INFO', `已关闭 ${info.label}，自动重新读取 Cookie 并重试下载 ${name}`);
+    return true;
+  });
 }
 
 process.on('uncaughtException', (err) => log('FATAL', err.stack || err.message));
@@ -413,7 +448,21 @@ function bindIpc() {
           throw err;
         }
         log('INFO', `已关闭 ${info.label}，重新读取浏览器 Cookie 解析 ${url}`);
-        data = await runAnalyze();
+        // 给浏览器残留进程一点退出时间，避免导出实例刚启动就被后台自启进程抢回占用
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        try {
+          data = await runAnalyze();
+        } catch (retryErr) {
+          if (retryErr && (retryErr.code === 'cookie-locked-login' || retryErr.code === 'cookie-decrypt-login')) {
+            const stillDecrypt = retryErr.code === 'cookie-decrypt-login';
+            retryErr.message = `已关闭 ${info.label}，但仍无法读取浏览器 Cookie`;
+            retryErr.hint = `请确认 ${info.label} 没有在后台自动重启（可在任务管理器结束残留进程），稍等几秒后点击「重新解析」；也可在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
+            retryErr.code = '';
+            retryErr.friendly = { message: retryErr.message, hint: retryErr.hint, retryable: false, raw: retryErr.raw || '' };
+            log('WARN', `关闭 ${info.label} 后重新解析仍无法读取 Cookie（${stillDecrypt ? '解密失败' : '数据库仍被占用'}）`);
+          }
+          throw retryErr;
+        }
         if (data) data.browserClosedForCookies = info.label;
       }
       if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };

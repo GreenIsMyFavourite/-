@@ -54,6 +54,8 @@ function buildDownloadArgs(ctx, cookieSource) {
     '--continue',
     '--retries', '3',
     '--fragment-retries', '3',
+    // HLS / DASH 分片并发下载：yt-dlp 默认串行拉分片，受限线路下单连接速度会被压得很低
+    '--concurrent-fragments', String(Math.max(1, Math.min(8, Number(settings.threadsPerTask) || 4))),
     '--socket-timeout', String(Math.max(5, Number(settings.timeoutSec) || 30)),
     '--no-mtime',
     '-P', dir,
@@ -314,3 +316,4 @@ class YtdlpDownloader {
 }
 
 module.exports = YtdlpDownloader;
+module.exports.buildDownloadArgs = buildDownloadArgs;

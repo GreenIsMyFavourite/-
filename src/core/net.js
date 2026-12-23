@@ -94,34 +94,14 @@ async function fetchBuffer(url, opts = {}) {
   }
 }
 
-async function probe(url, opts = {}) {
-  try {
-    const ctl = abortable(opts.signal, opts.timeoutMs || 15000);
-    let res;
-    try {
-      res = await fetch(url, { method: 'HEAD', headers: headers(opts.headers), redirect: 'follow', signal: ctl.signal });
-    } finally {
-      ctl.cleanup();
-    }
-    if (res.ok) {
-      try { await res.body?.cancel(); } catch (_) { /* ignore */ }
-      return {
-        length: Number(res.headers.get('content-length')) || 0,
-        ranges: /bytes/i.test(res.headers.get('accept-ranges') || ''),
-        type: res.headers.get('content-type') || '',
-        disposition: res.headers.get('content-disposition') || '',
-        finalUrl: res.url || url,
-      };
-    }
-    try { await res.body?.cancel(); } catch (_) { /* ignore */ }
-  } catch (_) { /* 降级到带 Range 的 GET */ }
-
-  const ctl2 = abortable(opts.signal, opts.timeoutMs || 15000);
+// 用 Range: bytes=0-0 探测服务器是否真正支持分片续传（有些 CDN 不在 HEAD 中返回 Accept-Ranges）
+async function probeRange(url, opts = {}) {
+  const ctl = abortable(opts.signal, opts.timeoutMs || 15000);
   try {
     const res = await fetch(url, {
       headers: headers({ ...(opts.headers || {}), Range: 'bytes=0-0' }),
       redirect: 'follow',
-      signal: ctl2.signal,
+      signal: ctl.signal,
     });
     const range = res.headers.get('content-range') || '';
     const match = range.match(/bytes\s+0-0\/(\d+)/i);
@@ -135,8 +115,49 @@ async function probe(url, opts = {}) {
     try { await res.body?.cancel(); } catch (_) { /* ignore */ }
     return result;
   } finally {
-    ctl2.cleanup();
+    ctl.cleanup();
   }
+}
+
+async function probe(url, opts = {}) {
+  try {
+    const ctl = abortable(opts.signal, opts.timeoutMs || 15000);
+    let res;
+    try {
+      res = await fetch(url, { method: 'HEAD', headers: headers(opts.headers), redirect: 'follow', signal: ctl.signal });
+    } finally {
+      ctl.cleanup();
+    }
+    if (res.ok) {
+      const info = {
+        length: Number(res.headers.get('content-length')) || 0,
+        ranges: /bytes/i.test(res.headers.get('accept-ranges') || ''),
+        type: res.headers.get('content-type') || '',
+        disposition: res.headers.get('content-disposition') || '',
+        finalUrl: res.url || url,
+      };
+      try { await res.body?.cancel(); } catch (_) { /* ignore */ }
+      if (info.ranges) return info;
+      // HEAD 未声明支持 Range 时补测一次：部分 CDN 实际能返回 206 分片，只是不发送 Accept-Ranges
+      try {
+        const viaRange = await probeRange(url, opts);
+        if (viaRange.ranges) {
+          return {
+            ...info,
+            length: info.length || viaRange.length,
+            type: info.type || viaRange.type,
+            disposition: info.disposition || viaRange.disposition,
+            finalUrl: viaRange.finalUrl || info.finalUrl,
+            ranges: true,
+          };
+        }
+      } catch (_) { /* 补测失败按不支持分片处理 */ }
+      return info;
+    }
+    try { await res.body?.cancel(); } catch (_) { /* ignore */ }
+  } catch (_) { /* 降级到带 Range 的 GET */ }
+
+  return probeRange(url, opts);
 }
 
 async function openStream(url, opts = {}) {

@@ -470,7 +470,7 @@
                 </div>
               </div>
               <div class="setting-row hidden" id="cookieBrowserRow">
-                <div class="setting-info"><div class="setting-name">浏览器与配置名称</div><div class="setting-desc">Chrome / Edge 运行时 Cookie 数据库会被锁定，程序会自动直接读取（无需关闭浏览器）；新版浏览器启用应用绑定加密时，会自动通过浏览器临时实例读取明文 Cookie；仅在无法读取时才提示关闭浏览器或改用 Cookie 文件；配置名称可留空（自动识别最近使用的配置）</div></div>
+                <div class="setting-info"><div class="setting-name">浏览器与配置名称</div><div class="setting-desc">旧版 Chrome / Edge 运行时可自动直接读取 Cookie（无需关闭浏览器）；新版 Chrome 应用绑定加密自动用临时实例导出；新版 Edge（含微软 Aster 加密）需在 Edge 未运行时由 Edge 临时无界面实例读取，运行中会提示关闭 Edge 后重试，也可改用 Cookie 文件；配置名称可留空（自动识别最近使用的配置）</div></div>
                 <div class="setting-control two">
                   <select id="settingCookieBrowser">
                     <option value="edge">Microsoft Edge</option>

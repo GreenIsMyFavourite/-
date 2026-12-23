@@ -19,6 +19,13 @@ function isCookieDecryptFailed(value) {
   return COOKIE_DECRYPT_FAILED_RE.test(String(value || ''));
 }
 
+// 代理链路异常（TLS 被重置、CDN 无法经代理访问等）：用于判断是否值得改直连再试一次
+const DIRECT_FALLBACK_RE = /EOF occurred in violation of protocol|UNEXPECTED_EOF_WHILE_READING|SSL[:_ ]|TLS|Connection reset|Connection aborted|Remote end closed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timed out|Timeout|Unable to connect|ProxyError|Tunnel connection failed|getaddrinfo|ENOTFOUND|Unable to download webpage|failed to resolve|proxy/i;
+
+function canFallbackToDirect(value) {
+  return DIRECT_FALLBACK_RE.test(String(value || ''));
+}
+
 // 站点要求登录 / 机器人验证（通常需要携带登录 Cookie）
 const LOGIN_REQUIRED_RE = /Sign in to confirm|Login required|requires authentication|Please sign in|not logged in|You need to log in|login required|请先登录|需要登录/i;
 const AGE_RESTRICTED_RE = /age[- ]restricted|confirm your age|inappropriate for some users/i;
@@ -236,4 +243,5 @@ module.exports = {
   isCookieDbLocked,
   isCookieDecryptFailed,
   isLoginRequired,
+  canFallbackToDirect,
 };

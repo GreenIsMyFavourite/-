@@ -8,7 +8,7 @@ const {
   uid, sleep, detectType, sanitizeFilename, filenameFromUrl, CancelError, PauseError,
   stripKnownExt, cleanHeaderValue,
 } = require('./utils');
-const { isCookieDbLocked, isCookieDecryptFailed, isLoginRequired } = require('./errors');
+const { isCookieDbLocked, isCookieDecryptFailed, isLoginRequired, canFallbackToDirect: isDirectFallbackText } = require('./errors');
 const {
   MediaStore, thumbKeyFor, missingState, firstExistingOutput,
 } = require('./media-store');
@@ -37,11 +37,9 @@ function cleanHttpUrl(value) {
 }
 
 // 代理链路异常（TLS 被重置、CDN 无法经代理访问等）：用于判断是否值得改直连再试一次
-const DIRECT_FALLBACK_RE = /EOF occurred in violation of protocol|UNEXPECTED_EOF_WHILE_READING|SSL[:_ ]|TLS|Connection reset|Connection aborted|Remote end closed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timed out|Timeout|Unable to connect|ProxyError|Tunnel connection failed|getaddrinfo|ENOTFOUND|Unable to download webpage|failed to resolve|proxy/i;
-
 function canFallbackToDirect(err) {
   const text = `${(err && err.message) || ''}\n${(err && err.raw) || ''}`;
-  return DIRECT_FALLBACK_RE.test(text);
+  return isDirectFallbackText(text);
 }
 
 // 记住「该站点经代理无法下载、直连才成功」的结论，同一代理设置下后续任务直接走直连
@@ -766,7 +764,7 @@ class DownloadManager extends EventEmitter {
             this.emitEvent('status', task);
             this.emit('log', cookieDecrypt
               ? `任务 ${task.id} 无法解密浏览器 Cookie，已自动改为不带 Cookie 重试；如需登录态请改用导出的 cookies.txt：${task.filename || task.title || ''}`
-              : `任务 ${task.id} 浏览器 Cookie 数据库被占用，已自动改为不带 Cookie 重试；如需登录态请退出浏览器或改用 Cookie 文件：${task.filename || task.title || ''}`);
+              : `任务 ${task.id} 浏览器 Cookie 数据库被占用，已自动改为不带 Cookie 重试；如需登录态请退出浏览器或改用 Cookie 文件：${task.filename || task.title || ''}`, { toast: false });
             await sleep(300);
             continue;
           }
@@ -781,7 +779,7 @@ class DownloadManager extends EventEmitter {
             lastError = null;
             attempt -= 1;
             this.emitEvent('status', task);
-            this.emit('log', `任务 ${task.id} 经代理下载失败（${err.message}），自动改为直连重试：${task.filename || task.title || ''}`);
+            this.emit('log', `任务 ${task.id} 经代理下载失败（${err.message}），自动改为直连重试：${task.filename || task.title || ''}`, { toast: false });
             await sleep(300);
             continue;
           }
@@ -789,7 +787,7 @@ class DownloadManager extends EventEmitter {
           const skippedCookieNeedsLogin = task._noCookie && isLoginRequired(`${err.raw || ''}\n${err.message || ''}`);
           task.error = clampErrorRaw(skippedCookieNeedsLogin
             ? (task._cookieSkipReason === 'decrypt'
-              ? '需要登录 Cookie，但当前无法自动解密浏览器 Cookie（新版浏览器应用绑定加密）：请在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt 后点击「重试」'
+              ? '需要登录 Cookie，但当前无法自动解密浏览器 Cookie（新版浏览器应用绑定加密）：请完全退出浏览器后点击「重试」（OmniGrab 会临时读取登录态），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt'
               : '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库：请完全退出浏览器后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt')
             : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
           task.errorRaw = clampErrorRaw(err.raw || '');

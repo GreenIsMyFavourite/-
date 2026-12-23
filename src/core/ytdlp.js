@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { killTree, cleanHeaderValue } = require('./utils');
-const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked, isCookieDecryptFailed, isLoginRequired } = require('./errors');
+const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked, isCookieDecryptFailed, isLoginRequired, canFallbackToDirect } = require('./errors');
 const { browserLabel } = require('./browser');
 const { createBrowserCookieFile, prepareCookieSource } = require('./browser-cookies');
 
@@ -553,15 +553,16 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
       try { fn(); } catch (_) { /* ignore */ }
     }
   };
-  const applyCookieSource = (targetArgs, source) => {
+  const applyCookieSource = (targetArgs, source, extra = {}) => {
     targetArgs.length = 0;
-    const overrides = { referer: null, userAgent: null };
-    if (source.kind === 'file') overrides.cookieFile = source.cookieFile;
-    else if (source.kind === 'profile') overrides.cookieProfile = source.profilePath;
+    const overrides = { referer: null, userAgent: null, ...extra };
+    if (source && source.kind === 'file') overrides.cookieFile = source.cookieFile;
+    else if (source && source.kind === 'profile') overrides.cookieProfile = source.profilePath;
     appendNetworkArgs(targetArgs, settings, cookieMode, overrides);
   };
   let cookieSource = null;
   let usedCdpFile = false;
+  let usedDirectFallback = false;
   try {
     mode = appendNetworkArgs(netArgs, settings, cookieMode, { referer: null, userAgent: null });
     // 浏览器正在运行并锁住 Cookie 数据库时，直接读取句柄复制品，不关闭浏览器也能携带登录 Cookie；
@@ -607,6 +608,25 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
         }
       }
     }
+    // 经代理解析失败（TLS 被重置等，例如部分代理节点访问哔哩哔哩接口异常）：自动改为直连再试一次
+    if (!res.ok && !res.aborted && String(settings.proxyUrl || '').trim()) {
+      const directRaw = extractErrorRaw(res.stderr, res.stdout);
+      // 超时类不自动改直连，避免在必须走代理的网络里额外等待一轮超时
+      if (!isCookieDbLocked(directRaw) && !isCookieDecryptFailed(directRaw)
+        && canFallbackToDirect(directRaw) && !/timed out|ETIMEDOUT|timeout/i.test(directRaw)) {
+        const directArgs = [];
+        if (cookieSkipped) {
+          appendNetworkArgs(directArgs, settings, cookieMode, { referer: null, userAgent: null, cookies: false, proxy: null });
+        } else {
+          applyCookieSource(directArgs, cookieSource, { proxy: null });
+        }
+        const directRes = await runOnce(buildArgs(directArgs));
+        if (!directRes.aborted) {
+          res = directRes;
+          if (directRes.ok) usedDirectFallback = true;
+        }
+      }
+    }
     if (res.aborted) {
       if (signal && signal.aborted) throw fatalError('解析已取消');
       if (res.timedOut) throw fatalError('解析超时，站点响应过慢', '请检查网络或代理设置后重试');
@@ -624,8 +644,9 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
         const label = browserLabel(browser);
         if (cookieSkipReason === 'decrypt') {
           err.code = 'cookie-decrypt-login';
+          err.browser = browser;
           err.message = `该内容需要登录 Cookie，但当前无法自动解密 ${label} 的 Cookie（新版浏览器应用绑定加密）`;
-          err.hint = `请在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt，或确认 ${label} 安装完整且已登录后重试`;
+          err.hint = `请完全退出 ${label} 后重试（OmniGrab 会用 ${label} 临时无界面实例读取登录态），或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
         } else {
           err.code = 'cookie-locked-login';
           err.browser = browser;
@@ -655,6 +676,7 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
       if (cookieSkipReason) result.cookieSkippedReason = cookieSkipReason;
     }
     if (cookieSource || usedCdpFile) result.cookieExtracted = true;
+    if (usedDirectFallback) result.proxyBypassed = true;
     if (thumbnail && result.thumbnail) {
       result.thumbData = await fetchThumbData(result.thumbnail, result.webpageUrl || url, signal);
     }

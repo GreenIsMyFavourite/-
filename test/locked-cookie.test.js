@@ -68,6 +68,10 @@ try {
     profile: { last_used: 'Profile 1' }, os_crypt: { app_bound_encrypted_key: 'APPBxxxx' },
   }));
   assert.equal(localStateHasAppBoundEncryption(resolved), true, '存在 app_bound_encrypted_key 时应判定为应用绑定加密');
+  fs.writeFileSync(path.join(userData, 'Local State'), JSON.stringify({
+    profile: { last_used: 'Profile 1' }, os_crypt: { encrypted_key: 'DPAPIxxxx', aster_app_bound_encrypted_key: 'APPBxxxx' },
+  }));
+  assert.equal(localStateHasAppBoundEncryption(resolved), true, '新版 Edge 存在 aster_app_bound_encrypted_key 时应判定为应用绑定加密');
   // 显式配置路径/名称优先
   const explicit = resolveChromiumProfile({ cookieBrowser: 'edge', cookieProfile: 'Default' });
   assert.equal(explicit.profileDir, path.join(userData, 'Default'));

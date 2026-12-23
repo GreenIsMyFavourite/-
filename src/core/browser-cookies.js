@@ -12,12 +12,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { killTree } = require('./utils');
 const {
   createCookieSnapshot, resolveChromiumProfile, findLocalState, isFileLocked, readLockedFile,
 } = require('./locked-cookie');
-const { getBrowserInfo } = require('./browser');
+const { getBrowserInfo, isBrowserRunning } = require('./browser');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -80,7 +81,7 @@ function findBrowserExecutable(browser) {
   return registryAppPath(exeName);
 }
 
-// 判断浏览器配置是否启用应用绑定加密（Local State 中存在 app_bound_encrypted_key）
+// 判断浏览器配置是否启用应用绑定加密（Local State 中存在 app_bound_encrypted_key 或微软 Aster 密钥）
 function localStateHasAppBoundEncryption(profileInfo) {
   if (!profileInfo) return false;
   const { profileDir, userDataDir } = profileInfo;
@@ -89,8 +90,9 @@ function localStateHasAppBoundEncryption(profileInfo) {
   if (!statePath) return false;
   try {
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-    const key = state && state.os_crypt && state.os_crypt.app_bound_encrypted_key;
-    return typeof key === 'string' && key.trim().length > 0;
+    const crypt = state && state.os_crypt;
+    const hasKey = (value) => typeof value === 'string' && value.trim().length > 0;
+    return hasKey(crypt && crypt.app_bound_encrypted_key) || hasKey(crypt && crypt.aster_app_bound_encrypted_key);
   } catch (_) {
     return false;
   }
@@ -202,12 +204,186 @@ function toNetscapeCookies(cookies) {
   return `${lines.join('\n')}\n`;
 }
 
+// 新版 Edge（含微软 Aster 应用绑定加密）会把复制到其他目录的 v20 认证 Cookie 全部丢弃，
+// 复制 profile 再起临时实例的方式读不到登录态；此时改为在 Edge 未运行时，
+// 直接以真实配置目录启动无界面 Edge 并临时加载导出扩展，由 Edge 自己解密后经本机回环提交 Cookie。
+const EDGE_EXPORT_CACHE_TTL = 10 * 60 * 1000;
+let edgeCookieCache = null; // { key, at, cookies }
+
+function writeCookieFileFromList(cookies) {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnigrab-ck-'));
+  try {
+    const file = path.join(tempRoot, 'cookies.txt');
+    fs.writeFileSync(file, toNetscapeCookies(cookies), { mode: 0o600 });
+    let removed = false;
+    return {
+      file,
+      cleanup() {
+        if (removed) return;
+        removed = true;
+        try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch (_) { /* ignore */ }
+      },
+    };
+  } catch (err) {
+    try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch (_) { /* ignore */ }
+    throw err;
+  }
+}
+
+function edgeHelperScript(port, token) {
+  const target = `http://127.0.0.1:${port}/__omnigrab_cookies__?token=${token}`;
+  return `const TARGET = ${JSON.stringify(target)};
+async function sendCookies() {
+  try {
+    const all = await chrome.cookies.getAll({});
+    await fetch(TARGET, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(all),
+    });
+  } catch (_) { /* ignore */ }
+}
+chrome.runtime.onInstalled.addListener(sendCookies);
+chrome.runtime.onStartup.addListener(sendCookies);
+sendCookies();
+`;
+}
+
+async function exportEdgeCookiesViaExtension(profile, exe, timeoutMs) {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnigrab-edge-'));
+  const token = crypto.randomBytes(16).toString('hex');
+  let child = null;
+  let server = null;
+  let settled = false;
+  let resolveCookies = null;
+  const cookiesPromise = new Promise((resolve) => { resolveCookies = resolve; });
+  const finishCookies = (value) => {
+    if (settled) return;
+    settled = true;
+    resolveCookies(value);
+  };
+  try {
+    server = http.createServer((req, res) => {
+      let parsed;
+      try { parsed = new URL(req.url || '/', 'http://127.0.0.1'); } catch (_) { parsed = null; }
+      if (!parsed || req.method !== 'POST' || parsed.pathname !== '/__omnigrab_cookies__'
+        || parsed.searchParams.get('token') !== token) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      let body = '';
+      let size = 0;
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 64 * 1024 * 1024) { req.destroy(); return; }
+        body += chunk;
+      });
+      req.on('end', () => {
+        let cookies;
+        try { cookies = JSON.parse(body); } catch (_) { res.statusCode = 400; res.end(); return; }
+        if (!Array.isArray(cookies)) { res.statusCode = 400; res.end(); return; }
+        res.end('ok');
+        finishCookies(cookies);
+      });
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+    const port = server.address().port;
+    const extDir = path.join(tempRoot, 'ext');
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({
+      manifest_version: 3,
+      name: 'OmniGrab Cookie Reader',
+      version: '1.0.0',
+      permissions: ['cookies'],
+      host_permissions: ['<all_urls>'],
+      background: { service_worker: 'sw.js' },
+    }));
+    fs.writeFileSync(path.join(extDir, 'sw.js'), edgeHelperScript(port, token));
+
+    const profileName = path.basename(profile.profileDir) || 'Default';
+    child = spawn(exe, [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--disable-session-crashed-bubble',
+      `--disable-extensions-except=${extDir}`,
+      `--load-extension=${extDir}`,
+      `--user-data-dir=${profile.userDataDir}`,
+      `--profile-directory=${profileName}`,
+      'about:blank',
+    ], { windowsHide: true, stdio: 'ignore' });
+    child.once('error', () => finishCookies(null));
+    child.once('exit', () => finishCookies(null));
+
+    let timer = null;
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+    if (timer.unref) timer.unref();
+    const cookies = await Promise.race([cookiesPromise, timeout]);
+    clearTimeout(timer);
+    if (child) {
+      await stopBrowser(child);
+      child = null;
+    }
+    if (!Array.isArray(cookies) || !cookies.length) return null;
+    return cookies;
+  } catch (_) {
+    return null;
+  } finally {
+    if (child) { try { killTree(child); } catch (_) { /* ignore */ } }
+    if (server) {
+      try { server.close(); } catch (_) { /* ignore */ }
+      try { if (server.closeAllConnections) server.closeAllConnections(); } catch (_) { /* ignore */ }
+    }
+    try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch (_) { /* ignore */ }
+  }
+}
+
+// Edge 应用绑定加密专用：要求 Edge 未运行，使用真实配置目录导出 Cookie。
+// 返回 { file, cleanup }；Edge 运行中、启动失败或无 Cookie 时返回 null。
+async function createEdgeCookieFile(settings, options = {}) {
+  if (process.platform !== 'win32') return null;
+  const profile = resolveChromiumProfile(settings);
+  if (!profile || profile.browser !== 'edge') return null;
+  const cacheKey = `${profile.userDataDir}|${profile.profileDir}`;
+  if (edgeCookieCache && edgeCookieCache.key === cacheKey
+    && Date.now() - edgeCookieCache.at < EDGE_EXPORT_CACHE_TTL) {
+    return writeCookieFileFromList(edgeCookieCache.cookies);
+  }
+  if (await isBrowserRunning(profile.browser)) {
+    edgeCookieCache = null;
+    return null;
+  }
+  const exe = options.executable || findBrowserExecutable('edge');
+  if (!exe) return null;
+  const timeoutMs = Math.max(4000, Number(options.timeoutMs) || 15000);
+  const cookies = await exportEdgeCookiesViaExtension(profile, exe, timeoutMs);
+  if (!Array.isArray(cookies) || !cookies.length) return null;
+  edgeCookieCache = { key: cacheKey, at: Date.now(), cookies };
+  return writeCookieFileFromList(cookies);
+}
+
 // 用浏览器自身以无界面临时实例启动，通过 DevTools 协议读取明文 Cookie 并写入临时 cookies.txt。
 // 返回 { file, cleanup }；不支持 / 启动失败 / 读取失败时返回 null。
 async function createBrowserCookieFile(settings, options = {}) {
   if (process.platform !== 'win32') return null;
   const profile = resolveChromiumProfile(settings);
   if (!profile) return null;
+  // Edge 新版应用绑定加密（v20 / Aster）：复制配置目录会导致认证 Cookie 被丢弃，必须走真实配置目录导出
+  if (profile.browser === 'edge' && localStateHasAppBoundEncryption(profile)) {
+    return createEdgeCookieFile(settings, options);
+  }
   const exe = options.executable || findBrowserExecutable(profile.browser);
   if (!exe) return null;
   let data;
@@ -275,7 +451,7 @@ async function createBrowserCookieFile(settings, options = {}) {
 }
 
 // 统一准备浏览器登录态：
-// - 检测到应用绑定加密（v20）：直接走浏览器临时实例导出 cookies.txt；
+// - 检测到应用绑定加密（v20）：Chrome 走临时 profile + CDP；Edge 需在其未运行时用真实配置导出 cookies.txt；
 // - 否则沿用句柄复制临时 profile（浏览器锁住 Cookies 数据库时）；
 // 返回 { kind: 'file' | 'profile', cookieFile?, profilePath?, cleanup } 或 null（交给 yt-dlp 直接读取）。
 async function prepareCookieSource(settings) {
@@ -285,6 +461,8 @@ async function prepareCookieSource(settings) {
   if (localStateHasAppBoundEncryption(profile)) {
     const fileSource = await createBrowserCookieFile(settings).catch(() => null);
     if (fileSource) return { kind: 'file', cookieFile: fileSource.file, cleanup: fileSource.cleanup };
+    // Edge 的 v20 Cookie 无法通过临时 profile 副本解密，失败后不再浪费时间生成快照
+    if (profile.browser === 'edge') return null;
   }
   const snapshot = createCookieSnapshot(settings);
   if (snapshot) return { kind: 'profile', profilePath: snapshot.profilePath, cleanup: snapshot.cleanup };
@@ -296,5 +474,6 @@ module.exports = {
   localStateHasAppBoundEncryption,
   toNetscapeCookies,
   createBrowserCookieFile,
+  createEdgeCookieFile,
   prepareCookieSource,
 };

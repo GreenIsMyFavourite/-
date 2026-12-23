@@ -240,9 +240,10 @@ function bindManagerEvents() {
     notify('下载失败', `${task.filename}：${task.error}`);
   });
   manager.on('history', (history) => send('history', history));
-  manager.on('log', (message) => {
+  manager.on('log', (message, meta) => {
     log('WARN', message);
-    send('log', message);
+    // 自动回退（代理改直连、Cookie 跳过重试）只写日志，不当作错误弹窗打扰用户
+    if (!meta || meta.toast !== false) send('log', message);
   });
 }
 
@@ -380,31 +381,35 @@ function bindIpc() {
       try {
         data = await runAnalyze();
       } catch (err) {
-        // 浏览器占用 Cookie 数据库 -> 跳过 Cookie -> 站点要求登录：询问用户是否关闭浏览器后重新读取 Cookie
-        const info = err && err.code === 'cookie-locked-login' ? getBrowserInfo(err.browser) : null;
+        // 浏览器占用 Cookie 数据库 / 新版 Edge 应用绑定加密需要临时读取：询问用户是否关闭浏览器后重新读取 Cookie
+        const cookieErrCode = err && (err.code === 'cookie-locked-login' || err.code === 'cookie-decrypt-login') ? err.code : '';
+        const info = cookieErrCode ? getBrowserInfo(err.browser) : null;
         const canPrompt = process.platform === 'win32' && info && info.processes.length
           && mainWindow && !mainWindow.isDestroyed() && seq === analyzeSeq;
         if (!canPrompt) throw err;
+        const decryptCase = cookieErrCode === 'cookie-decrypt-login';
         const choice = await dialog.showMessageBox(mainWindow, {
           type: 'warning',
           buttons: [`关闭 ${info.label} 并重试`, '取消'],
           defaultId: 0,
           cancelId: 1,
           title: '需要登录 Cookie',
-          message: `该内容需要登录 Cookie，但 ${info.label} 正在运行，占用着 Cookie 数据库。`,
-          detail: `点击「关闭 ${info.label} 并重试」会结束所有 ${info.label} 进程（未保存的网页内容可能丢失），然后自动重新读取 Cookie 继续解析。\n也可以先手动完全退出 ${info.label}，再点「重新解析」；或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
+          message: decryptCase
+            ? `该内容需要登录 Cookie，但 ${info.label} 启用了新版应用绑定加密，需要在 ${info.label} 未运行时读取登录态。`
+            : `该内容需要登录 Cookie，但 ${info.label} 正在运行，占用着 Cookie 数据库。`,
+          detail: `点击「关闭 ${info.label} 并重试」会结束所有 ${info.label} 进程（未保存的网页内容可能丢失），然后自动通过 ${info.label} 临时无界面实例读取 Cookie 并继续解析。\n也可以先手动完全退出 ${info.label}，再点「重新解析」；或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
           noLink: true,
         });
         if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
         if (choice.response !== 0) throw err;
-        log('WARN', `解析 ${url} 需要登录 Cookie，正在关闭 ${info.label} 以释放 Cookie 数据库`);
+        log('WARN', `解析 ${url} 需要登录 Cookie，正在关闭 ${info.label} 以读取 Cookie`);
         const closed = await closeBrowser(err.browser);
         if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
         if (!closed.ok) {
-          err.message = `未能关闭 ${info.label}，Cookie 数据库仍被占用`;
+          err.message = `未能关闭 ${info.label}，无法读取浏览器 Cookie`;
           err.hint = `请手动完全退出 ${info.label}（包括后台进程）后点击「重新解析」，或改用导出的 cookies.txt`;
           err.friendly = { message: err.message, hint: err.hint, retryable: false, raw: err.raw || '' };
-          log('WARN', `无法关闭 ${info.label}，未能释放 Cookie 数据库`);
+          log('WARN', `无法关闭 ${info.label}，未能读取 Cookie`);
           throw err;
         }
         log('INFO', `已关闭 ${info.label}，重新读取浏览器 Cookie 解析 ${url}`);
@@ -417,7 +422,8 @@ function bindIpc() {
           ? `解析 ${url} 时浏览器 Cookie 无法解密，已自动跳过浏览器 Cookie 重试`
           : `解析 ${url} 时浏览器 Cookie 数据库被占用，已自动跳过浏览器 Cookie 重试`);
       }
-      if (data.cookieExtracted) log('INFO', `解析 ${url} 时已直接读取浏览器登录 Cookie（句柄副本或浏览器临时实例，无需关闭浏览器）`);
+      if (data.cookieExtracted) log('INFO', `解析 ${url} 时已读取浏览器登录 Cookie（句柄副本或浏览器临时实例）`);
+      if (data.proxyBypassed) log('WARN', `解析 ${url} 时经代理失败，已自动改为直连重试`);
       log('INFO', `解析成功：${data.title}（${data.isPlaylist ? `${data.entryCount} 项列表` : `${data.maxHeight || '?'}P`}）`);
       return { ok: true, data };
     } catch (err) {

@@ -10,6 +10,7 @@ const { Store } = require('./src/core/store');
 const { DownloadManager } = require('./src/core/manager');
 const { ToolManager } = require('./src/core/tools');
 const { analyzeUrl } = require('./src/core/ytdlp');
+const { getBrowserInfo, closeBrowser } = require('./src/core/browser');
 const { Sniffer } = require('./src/sniffer');
 const { ensureDir, formatBytes } = require('./src/core/utils');
 const { init: initLogger, log, getLogDir } = require('./src/core/logger');
@@ -217,17 +218,52 @@ function bindIpc() {
     const seq = analyzeSeq;
     const ac = new AbortController();
     analyzeAbort = ac;
+    const runAnalyze = () => analyzeUrl({
+      url,
+      settings: store.settings,
+      tools: manager.tools,
+      cookieMode: payload.cookieMode || 'inherit',
+      signal: ac.signal,
+    });
     try {
       if (!manager.tools.ytdlp || !manager.tools.ytdlp.ok) {
         try { await refreshTools(); } catch (_) { /* ignore */ }
       }
-      const data = await analyzeUrl({
-        url,
-        settings: store.settings,
-        tools: manager.tools,
-        cookieMode: payload.cookieMode || 'inherit',
-        signal: ac.signal,
-      });
+      let data;
+      try {
+        data = await runAnalyze();
+      } catch (err) {
+        // 浏览器占用 Cookie 数据库 -> 跳过 Cookie -> 站点要求登录：询问用户是否关闭浏览器后重新读取 Cookie
+        const info = err && err.code === 'cookie-locked-login' ? getBrowserInfo(err.browser) : null;
+        const canPrompt = process.platform === 'win32' && info && info.processes.length
+          && mainWindow && !mainWindow.isDestroyed() && seq === analyzeSeq;
+        if (!canPrompt) throw err;
+        const choice = await dialog.showMessageBox(mainWindow, {
+          type: 'warning',
+          buttons: [`关闭 ${info.label} 并重试`, '取消'],
+          defaultId: 0,
+          cancelId: 1,
+          title: '需要登录 Cookie',
+          message: `该内容需要登录 Cookie，但 ${info.label} 正在运行，占用着 Cookie 数据库。`,
+          detail: `点击「关闭 ${info.label} 并重试」会结束所有 ${info.label} 进程（未保存的网页内容可能丢失），然后自动重新读取 Cookie 继续解析。\n也可以先手动完全退出 ${info.label}，再点「重新解析」；或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt。`,
+          noLink: true,
+        });
+        if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
+        if (choice.response !== 0) throw err;
+        log('WARN', `解析 ${url} 需要登录 Cookie，正在关闭 ${info.label} 以释放 Cookie 数据库`);
+        const closed = await closeBrowser(err.browser);
+        if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
+        if (!closed.ok) {
+          err.message = `未能关闭 ${info.label}，Cookie 数据库仍被占用`;
+          err.hint = `请手动完全退出 ${info.label}（包括后台进程）后点击「重新解析」，或改用导出的 cookies.txt`;
+          err.friendly = { message: err.message, hint: err.hint, retryable: false, raw: err.raw || '' };
+          log('WARN', `无法关闭 ${info.label}，未能释放 Cookie 数据库`);
+          throw err;
+        }
+        log('INFO', `已关闭 ${info.label}，重新读取浏览器 Cookie 解析 ${url}`);
+        data = await runAnalyze();
+        if (data) data.browserClosedForCookies = info.label;
+      }
       if (seq !== analyzeSeq) return { ok: false, canceled: true, error: { message: '', hint: '', raw: '' } };
       if (data.cookieSkipped) log('WARN', `解析 ${url} 时浏览器 Cookie 数据库被占用，已自动跳过浏览器 Cookie 重试`);
       log('INFO', `解析成功：${data.title}（${data.isPlaylist ? `${data.entryCount} 项列表` : `${data.maxHeight || '?'}P`}）`);

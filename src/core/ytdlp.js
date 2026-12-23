@@ -4,7 +4,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { killTree } = require('./utils');
-const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked } = require('./errors');
+const { friendlyError, extractErrorRaw, fatalError, cleanRaw, isCookieDbLocked, isLoginRequired } = require('./errors');
+const { browserLabel } = require('./browser');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -545,6 +546,18 @@ async function analyzeUrl({ url, settings, tools, cookieMode = 'inherit', signal
     const err = new Error(friendly.message);
     err.friendly = friendly;
     err.raw = raw;
+    // 浏览器占用 Cookie 数据库导致跳过 Cookie，而站点随后又要求登录（如 YouTube 的机器人验证）：
+    // 标记出来，让主进程询问是否关闭浏览器后重新读取 Cookie
+    if (cookieSkipped && mode === 'browser' && isLoginRequired(raw)) {
+      const browser = String(settings.cookieBrowser || '').trim();
+      const label = browserLabel(browser);
+      err.code = 'cookie-locked-login';
+      err.browser = browser;
+      err.message = `该内容需要登录 Cookie，但 ${label} 正在运行占用了 Cookie 数据库`;
+      err.hint = `请完全退出 ${label} 后重试，或在「设置 → 网络 → Cookie」改用浏览器插件导出的 cookies.txt`;
+      err.retryable = false;
+      err.friendly = { message: err.message, hint: err.hint, retryable: false, raw };
+    }
     throw err;
   }
 

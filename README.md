@@ -119,7 +119,9 @@ npm run release -- --check-tools        # 只检查工具是否有新版，不�
   - Cookie 文件：Netscape 格式 `cookies.txt`，传给 `--cookies`
   - 从浏览器自动读取：选择浏览器与配置名称，传给 `--cookies-from-browser`
 - 单条任务可在首页「Cookie」下拉中覆盖全局设置。
-- 浏览器运行时会锁住 Cookie 数据库（yt-dlp 报 `Could not copy Chrome cookie database`）：解析与下载阶段都会自动改为**不带 Cookie** 重试一次（公开视频不受影响），界面会提示已跳过浏览器 Cookie；若内容本身需要登录态（年龄限制、会员、私有视频），请完全退出浏览器后重试，或改用 Cookie 文件方式。
+- 浏览器运行时会锁住 Cookie 数据库（yt-dlp 报 `Could not copy Chrome cookie database`）：解析与下载阶段都会自动改为**不带 Cookie** 重试一次（公开视频不受影响），界面会提示已跳过浏览器 Cookie。
+  - 若跳过 Cookie 后站点又要求登录（例如 YouTube 对代理 IP 返回 `Sign in to confirm you're not a bot`），解析时会弹窗询问是否**关闭浏览器后重试**：确认后会结束对应浏览器进程（Windows：Edge / Chrome / Brave / Opera / Vivaldi / Firefox），释放 Cookie 数据库并自动重新解析，成功后界面会提示已读取登录 Cookie。
+  - 取消弹窗或关闭失败时，请手动完全退出浏览器（含后台进程）再点「重新解析」，或改用浏览器插件导出的 `cookies.txt`（「设置 → 网络与 Cookie → Cookie 文件」）；下载阶段遇到同样情况也会在任务错误中说明。
 
 ## 扩展支持：yt-dlp 未覆盖的站点
 
@@ -235,6 +237,7 @@ src/core/manager.js            任务队列、调度、暂停/继续、历史写
 src/core/ytdlp.js              yt-dlp 参数封装、解析输出归一化、预设与体积估算
 src/core/tools.js              工具检测（yt-dlp / ffmpeg / deno）与 yt-dlp 安装
 src/core/errors.js             yt-dlp 错误 → 中文友好提示
+src/core/browser.js            浏览器进程识别与经确认后的关闭（释放被占用的 Cookie 数据库）
 src/core/store.js              配置、任务、历史持久化
 src/core/net.js                原生下载网络层（限速 / 续传）
 src/core/downloaders/          HTTP / HLS / DASH / yt-dlp 下载器
@@ -248,7 +251,7 @@ scripts/make-icon.js           生成应用图标（PNG / ICO）
 build/icon.png|icon.ico|icon.svg  应用图标（源文件与矢量版）
 test/smoke-test.js             本地冒烟测试
 test/page-title.test.js        页面主标题提取单元测试
-test/cookie-fallback.test.js   浏览器 Cookie 被占用时的识别与跳过 Cookie 参数测试
+test/cookie-fallback.test.js   浏览器 Cookie 被占用时的识别、跳过 Cookie 参数与关闭浏览器辅助测试
 bin/yt-dlp.exe                 内置 yt-dlp（独立版）
 bin/deno.exe                   内置 Deno
 bin/ffmpeg.exe / ffprobe.exe   内置 FFmpeg / FFprobe

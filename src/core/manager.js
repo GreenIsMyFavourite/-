@@ -8,7 +8,7 @@ const {
   uid, sleep, detectType, sanitizeFilename, filenameFromUrl, CancelError, PauseError,
   stripKnownExt,
 } = require('./utils');
-const { isCookieDbLocked } = require('./errors');
+const { isCookieDbLocked, isLoginRequired } = require('./errors');
 const HttpDownloader = require('./downloaders/http');
 const HlsDownloader = require('./downloaders/hls');
 const DashDownloader = require('./downloaders/dash');
@@ -630,7 +630,10 @@ class DownloadManager extends EventEmitter {
             continue;
           }
           lastError = err;
-          task.error = clampErrorRaw(`第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
+          const skippedCookieNeedsLogin = task._noCookie && isLoginRequired(`${err.raw || ''}\n${err.message || ''}`);
+          task.error = clampErrorRaw(skippedCookieNeedsLogin
+            ? '需要登录 Cookie，但浏览器正在运行占用了 Cookie 数据库：请完全退出浏览器后点击「重试」，或在「设置 → 网络 → Cookie」改用导出的 cookies.txt'
+            : `第 ${attempt}/${maxAttempts} 次失败：${err.message}`);
           task.errorRaw = clampErrorRaw(err.raw || '');
           task.bytesDone = 0;
           task.bytesTotal = 0;

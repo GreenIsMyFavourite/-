@@ -12,6 +12,13 @@ function isCookieDbLocked(value) {
   return COOKIE_DB_LOCKED_RE.test(String(value || ''));
 }
 
+// 站点要求登录 / 机器人验证 / 年龄验证（通常需要携带登录 Cookie）
+const LOGIN_REQUIRED_RE = /Sign in to confirm|Login required|requires authentication|Please sign in|not logged in|You need to log in|login required|请先登录|需要登录|confirm your age|age[- ]restricted|inappropriate for some users/i;
+
+function isLoginRequired(value) {
+  return LOGIN_REQUIRED_RE.test(String(value || ''));
+}
+
 const RULES = [
   {
     re: /Could not copy .*cookie database|Cookie database is locked|cookie database.*(?:locked|in use|busy)|cookies\.sqlite.*(?:locked|busy)/i,
@@ -212,5 +219,11 @@ function fatalError(message, hint = '', raw = '') {
 }
 
 module.exports = {
-  friendlyError, extractErrorRaw, cleanRaw, fatalError, stripPrefixes, isCookieDbLocked,
+  friendlyError,
+  extractErrorRaw,
+  cleanRaw,
+  fatalError,
+  stripPrefixes,
+  isCookieDbLocked,
+  isLoginRequired,
 };
